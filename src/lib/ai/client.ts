@@ -21,6 +21,8 @@ const SETTINGS_FILE = path.join(os.homedir(), 'bk_spider_data', 'settings.json')
 
 export const DEFAULT_AI_BASE_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
 export const DEFAULT_AI_MODEL = 'qwen-vl-max-latest';
+/** AI 分析 Agent 使用的文本模型（需支持 tool-calling） */
+export const DEFAULT_AI_TEXT_MODEL = 'qwen-max';
 
 // 模型预设与前端共享（见 src/lib/ai/presets.ts，纯数据无 Node 依赖）
 export { QWEN_VL_MODEL_PRESETS } from './presets';
@@ -30,12 +32,16 @@ export interface AiConfigOverrides {
   apiKey?: string;
   baseURL?: string;
   model?: string;
+  /** 文本模型覆盖（Agent/分析用） */
+  textModel?: string;
 }
 
 export interface AiConfig {
   apiKey: string | null;
   baseURL: string;
   model: string;
+  /** 文本模型（AI 分析 Agent 用，与视觉模型分离） */
+  textModel: string;
 }
 
 /** 读取 settings.json（不存在/损坏时返回空对象） */
@@ -73,6 +79,8 @@ export function resolveAiConfig(overrides: AiConfigOverrides = {}): AiConfig {
     baseURL:
       pick(overrides.baseURL, saved.qwenBaseUrl, process.env.QWEN_BASE_URL) ?? DEFAULT_AI_BASE_URL,
     model: pick(overrides.model, saved.qwenModel, process.env.QWEN_VL_MODEL) ?? DEFAULT_AI_MODEL,
+    textModel:
+      pick(overrides.textModel, saved.qwenTextModel, process.env.QWEN_TEXT_MODEL) ?? DEFAULT_AI_TEXT_MODEL,
   };
 }
 
@@ -191,5 +199,205 @@ export async function testAiConnection(
       success: false,
       message: `${e instanceof Error ? e.message : String(e)}`,
     };
+  }
+}
+
+// ─── 多轮对话 + tool-calling + 流式（AI 分析 Agent 使用） ─────────────────────
+
+/** OpenAI 风格工具调用 */
+export interface ToolCall {
+  id: string;
+  type: 'function';
+  function: { name: string; arguments: string };
+}
+
+/** 多轮消息（含 tool 结果），供 chat/completions 使用 */
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | null;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
+  /** 思考型模型（deepseek-reasoner/qwen3 thinking 等）的思考内容，多轮时必须回传，否则 400 */
+  reasoning_content?: string;
+}
+
+/** 工具 schema（OpenAI function 定义） */
+export interface ToolSchema {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: {
+      type: 'object';
+      properties: Record<string, unknown>;
+      required?: string[];
+    };
+  };
+}
+
+/** 流式过程中的增量片段 */
+export interface ChatStreamChunk {
+  contentDelta?: string;
+  reasoningDelta?: string;
+  toolCallDelta?: { index: number; id?: string; name?: string; argsDelta?: string };
+}
+
+/** 单轮流式调用的最终聚合结果 */
+export interface ChatAssistantResult {
+  content: string;
+  /** 思考内容（思考型模型才有） */
+  reasoningContent: string;
+  toolCalls: ToolCall[];
+  finishReason: string | null;
+  latencyMs: number;
+}
+
+export interface StreamAiChatOptions {
+  messages: ChatMessage[];
+  /** 传入则启用 tool-calling */
+  tools?: ToolSchema[];
+  temperature?: number;
+  maxTokens?: number;
+  /** 整轮流式调用超时毫秒数（默认 180s，覆盖多轮工具调用场景） */
+  timeoutMs?: number;
+  /** 外部中断信号（如用户点击停止） */
+  signal?: AbortSignal;
+}
+
+/**
+ * 多轮流式对话：调用 OpenAI 兼容 chat/completions（stream: true），
+ * 逐块 yield 内容/工具调用增量，最终返回聚合后的 assistant 消息。
+ * 使用 resolveAiConfig 的 textModel（文本模型），与验证码视觉模型互不影响。
+ */
+export async function* streamAiChat(
+  options: StreamAiChatOptions
+): AsyncGenerator<ChatStreamChunk, ChatAssistantResult, void> {
+  const { apiKey, baseURL } = resolveAiConfig();
+  const { textModel } = resolveAiConfig();
+  if (!apiKey) {
+    throw new Error('未配置 AI API Key（请在系统设置页填写，或设置 QWEN_API_KEY 环境变量）');
+  }
+
+  const reqStart = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 180000);
+  const onExternalAbort = () => controller.abort();
+  options.signal?.addEventListener('abort', onExternalAbort);
+
+  try {
+    const resp = await fetch(`${baseURL}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: textModel,
+        stream: true,
+        temperature: options.temperature ?? 0.2,
+        ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
+        messages: options.messages,
+        ...(options.tools?.length
+          ? { tools: options.tools, tool_choice: 'auto' as const }
+          : {}),
+      }),
+    });
+
+    if (!resp.ok || !resp.body) {
+      const body = await resp.text().catch(() => '');
+      let detail = body.slice(0, 200);
+      try {
+        const errObj = JSON.parse(body);
+        detail = errObj.error?.message || errObj.message || detail;
+      } catch {
+        // 保留原始文本
+      }
+      throw new Error(`AI 请求失败 HTTP ${resp.status}: ${detail}`);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let content = '';
+    let reasoning = '';
+    let finishReason: string | null = null;
+    const toolAcc = new Map<number, { id?: string; name?: string; args: string }>();
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t.startsWith('data:')) continue;
+        const payload = t.slice(5).trim();
+        if (payload === '[DONE]') continue;
+        let obj: {
+          choices?: Array<{
+            finish_reason?: string | null;
+            delta?: {
+              content?: string | null;
+              reasoning_content?: string | null;
+              tool_calls?: {
+                index?: number;
+                id?: string;
+                function?: { name?: string; arguments?: string };
+              }[];
+            };
+          }>;
+        };
+        try {
+          obj = JSON.parse(payload);
+        } catch {
+          continue;
+        }
+        const choice = obj.choices?.[0];
+        if (choice?.finish_reason) finishReason = choice.finish_reason;
+        const delta = choice?.delta;
+        if (delta?.reasoning_content) {
+          reasoning += delta.reasoning_content;
+          yield { reasoningDelta: delta.reasoning_content };
+        }
+        if (delta?.content) {
+          content += delta.content;
+          yield { contentDelta: delta.content };
+        }
+        if (Array.isArray(delta?.tool_calls)) {
+          for (const tc of delta.tool_calls) {
+            const idx = tc.index ?? 0;
+            const acc = toolAcc.get(idx) ?? { args: '' };
+            if (tc.id) acc.id = tc.id;
+            if (tc.function?.name) acc.name = tc.function.name;
+            if (tc.function?.arguments) acc.args += tc.function.arguments;
+            toolAcc.set(idx, acc);
+            yield {
+              toolCallDelta: {
+                index: idx,
+                id: tc.id,
+                name: tc.function?.name,
+                argsDelta: tc.function?.arguments,
+              },
+            };
+          }
+        }
+      }
+    }
+
+    const toolCalls: ToolCall[] = [...toolAcc.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([i, acc]) => ({
+        id: acc.id ?? `call_${i}`,
+        type: 'function' as const,
+        function: { name: acc.name ?? '', arguments: acc.args || '{}' },
+      }));
+
+    return { content, reasoningContent: reasoning, toolCalls, finishReason, latencyMs: Date.now() - reqStart };
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onExternalAbort);
   }
 }

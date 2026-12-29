@@ -31,6 +31,8 @@ interface AppSettings {
   qwenApiKey: string;
   /** AI 验证码求解：视觉模型名称 */
   qwenModel: string;
+  /** AI 分析 Agent：文本模型名称（需支持 tool-calling） */
+  qwenTextModel: string;
   /** AI 验证码求解：OpenAI 兼容接口地址 */
   qwenBaseUrl: string;
   /** AI 验证码求解：是否开启 AI 自动识别（默认关闭，开启后仍需配置 API Key） */
@@ -69,6 +71,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   cityHostMap: DEFAULT_CITY_HOST_MAP,
   qwenApiKey: '',
   qwenModel: 'qwen-vl-max-latest',
+  qwenTextModel: 'qwen-max',
   qwenBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
   aiCaptchaEnabled: true,
   aiMaxAttempts: 20,

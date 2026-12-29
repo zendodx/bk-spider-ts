@@ -205,6 +205,33 @@ export async function initDatabase(dbPath?: string): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_house_note_detail_url ON house_note (detail_url);
   `);
 
+  // AI 分析会话表（ReAct 对话式分析，每个会话绑定一个小区）
+  instance.exec(`
+    CREATE TABLE IF NOT EXISTS ai_chat_session (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      community  TEXT    NOT NULL DEFAULT '',
+      city       TEXT    NOT NULL DEFAULT '',
+      title      TEXT    NOT NULL DEFAULT '',
+      created_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime')),
+      updated_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_chat_session_updated ON ai_chat_session (updated_at);
+  `);
+
+  // AI 分析会话消息表
+  // role: user(用户消息) / assistant(最终回答) / tool(工具调用轨迹 JSON，供回放与上下文重建)
+  instance.exec(`
+    CREATE TABLE IF NOT EXISTS ai_chat_message (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id      INTEGER NOT NULL,
+      role            TEXT    NOT NULL,
+      content         TEXT,
+      tool_calls_json TEXT,
+      created_at      TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_chat_message_session ON ai_chat_message (session_id, id);
+  `);
+
   // 小区采光分析方案表：规划标注底图 + 标注 JSON + 分析结果缓存（每个小区仅保留一份最新方案）
   // 以 community_url（小区详情页链接）作为唯一键，因为不同城市/区域可能存在同名小区，
   // community 名称本身不具备唯一性，只作为展示冗余字段保留。

@@ -11,3 +11,12 @@ export const QWEN_VL_MODEL_PRESETS = [
   'qwen2.5-vl-72b-instruct',
   'qwen2.5-vl-32b-instruct',
 ];
+
+/** 可选的通义千问文本/推理模型（AI 分析 Agent 使用，需支持 tool-calling） */
+export const QWEN_TEXT_MODEL_PRESETS = [
+  'qwen-max',
+  'qwen-plus',
+  'qwen-turbo',
+  'qwen2.5-72b-instruct',
+  'qwen2.5-32b-instruct',
+];

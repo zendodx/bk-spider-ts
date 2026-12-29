@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useCityContext } from '@/lib/CityContext';
-import { QWEN_VL_MODEL_PRESETS } from '@/lib/ai/presets';
+import { QWEN_VL_MODEL_PRESETS, QWEN_TEXT_MODEL_PRESETS } from '@/lib/ai/presets';
 
 interface Settings {
   host: string;
@@ -23,6 +23,7 @@ interface Settings {
   qwenApiKeyConfigured?: boolean;
   clearQwenApiKey?: boolean;
   qwenModel: string;
+  qwenTextModel: string;
   qwenBaseUrl: string;
 }
 
@@ -50,6 +51,7 @@ export default function SettingsPanel() {
     cityHostMap: {},
     qwenApiKey: '',
     qwenModel: 'qwen-vl-max-latest',
+    qwenTextModel: 'qwen-max',
     qwenBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
   });
   const [mapping, setMapping] = useState<Record<string, string>>({});
@@ -373,6 +375,21 @@ export default function SettingsPanel() {
               <datalist id="qwen-vl-models">
                 {QWEN_VL_MODEL_PRESETS.map(m => <option key={m} value={m} />)}
               </datalist>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">分析文本模型</label>
+              <input
+                type="text"
+                list="qwen-text-models"
+                value={settings.qwenTextModel}
+                onChange={e => setSettings(p => ({ ...p, qwenTextModel: e.target.value }))}
+                placeholder="qwen-max"
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <datalist id="qwen-text-models">
+                {QWEN_TEXT_MODEL_PRESETS.map(m => <option key={m} value={m} />)}
+              </datalist>
+              <p className="text-xs text-gray-400 mt-1">「AI 分析」对话与一键报告使用的模型，需支持工具调用</p>
             </div>
             <InputField
               label="接口地址（OpenAI 兼容）" value={settings.qwenBaseUrl}
