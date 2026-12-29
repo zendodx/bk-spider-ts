@@ -16,8 +16,12 @@ import { AI_TOOLS, executeTool, serializeToolResult, summarizeToolResult } from 
 
 /** 工具调用轮数上限 */
 export const MAX_AGENT_STEPS = 8;
+/** 最终回答因 max_tokens 截断时的最大自动续写次数 */
+const MAX_ANSWER_CONTINUATIONS = 3;
 /** 重建上下文时保留的最大历史消息条数 */
 const MAX_CONTEXT_MESSAGES = 40;
+/** 单轮流式调用输出 token 上限（思考型模型的思考内容也计入此额度，需留足空间） */
+const STREAM_MAX_TOKENS = 8000;
 
 export interface AgentEvent {
   type: 'tool_start' | 'tool_result' | 'delta' | 'reasoning' | 'finished';
@@ -148,13 +152,17 @@ export async function* runAgent(
       throw e;
     }
 
-    if (result.content && result.toolCalls.length === 0) {
-      // 最终回答
-      return { content: result.content, reasoningContent: result.reasoning, rounds, toolCallsCount, trace };
-    }
-
     if (result.toolCalls.length === 0) {
-      // 无内容也无工具调用，异常情况，强制收尾
+      // 无工具调用 → 最终回答；若因 max_tokens 截断（finish_reason=length），自动续写拼接
+      if (result.finishReason === 'length') {
+        const final = yield* finalizeAnswer(messages, result, signal);
+        return { content: final.content, reasoningContent: final.reasoning, rounds, toolCallsCount, trace };
+      }
+      if (result.content) {
+        // 正常完整回答
+        return { content: result.content, reasoningContent: result.reasoning, rounds, toolCallsCount, trace };
+      }
+      // 无内容也无工具调用（非截断），异常情况，强制收尾
       break;
     }
 
@@ -197,13 +205,49 @@ export async function* runAgent(
     }
   }
 
-  // 超限强制收尾：一轮无工具作答
+  // 超限强制收尾：一轮无工具作答（同样可能被截断，走续写拼接）
   messages.push({
     role: 'user',
     content: '（系统提示）已达到本轮工具调用次数上限，请立即基于已获取的数据直接给出最终结论，不要再调用工具。',
   });
-  const final = yield* consumeStream(messages, signal, { tools: undefined });
+  const first = yield* consumeStream(messages, signal, { tools: undefined });
+  const final = yield* finalizeAnswer(messages, first, signal);
   return { content: final.content, reasoningContent: final.reasoning, rounds: rounds + 1, toolCallsCount, trace };
+}
+
+/**
+ * 最终回答收尾：检测 finish_reason=length（输出被 max_tokens 截断）时自动续写，
+ * 将分段内容无缝拼接为完整回答，用户无需手动发送「继续输出」。
+ */
+async function* finalizeAnswer(
+  messages: ChatMessage[],
+  first: { content: string; reasoning: string; finishReason: string | null },
+  signal: AbortSignal | undefined
+): AsyncGenerator<AgentEvent, { content: string; reasoning: string }, void> {
+  let full = first.content;
+  let reasoning = first.reasoning;
+  let finish = first.finishReason;
+  let continuations = 0;
+
+  while (finish === 'length' && continuations < MAX_ANSWER_CONTINUATIONS) {
+    continuations++;
+    // 回填被截断的部分回答（思考型网关要求 assistant 消息携带非空 reasoning_content）
+    messages.push({
+      role: 'assistant',
+      content: full || null,
+      reasoning_content: reasoning || REASONING_PLACEHOLDER,
+    });
+    messages.push({
+      role: 'user',
+      content: '（系统提示）上一条回复因长度限制被截断，请从中断处直接继续输出剩余内容，保持 Markdown 格式与上下文连贯，不要重复已输出的内容，不要寒暄。',
+    });
+    const cont = yield* consumeStream(messages, signal, { tools: undefined });
+    full += cont.content;
+    reasoning += cont.reasoning;
+    finish = cont.finishReason;
+  }
+
+  return { content: full, reasoning };
 }
 
 /** 消费单轮流式调用，转发内容增量 */
@@ -211,11 +255,11 @@ async function* consumeStream(
   messages: ChatMessage[],
   signal: AbortSignal | undefined,
   overrides?: { tools?: typeof AI_TOOLS | undefined }
-): AsyncGenerator<AgentEvent, { content: string; reasoning: string; toolCalls: ToolCall[] }, void> {
+): AsyncGenerator<AgentEvent, { content: string; reasoning: string; toolCalls: ToolCall[]; finishReason: string | null }, void> {
   const gen = streamAiChat({
     messages,
     tools: overrides?.tools === undefined ? AI_TOOLS : undefined,
-    maxTokens: 4000,
+    maxTokens: STREAM_MAX_TOKENS,
     timeoutMs: 180000,
     signal,
   });
@@ -230,5 +274,10 @@ async function* consumeStream(
     }
     step = await gen.next();
   }
-  return { content: step.value.content, reasoning: step.value.reasoningContent, toolCalls: step.value.toolCalls };
+  return {
+    content: step.value.content,
+    reasoning: step.value.reasoningContent,
+    toolCalls: step.value.toolCalls,
+    finishReason: step.value.finishReason,
+  };
 }
