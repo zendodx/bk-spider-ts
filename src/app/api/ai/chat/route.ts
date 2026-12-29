@@ -177,8 +177,8 @@ export async function POST(request: NextRequest) {
                 if (ev.text) finalContent += ev.text;
                 break;
               case 'reasoning':
-                // 思考型模型的思考过程（仅作为前端状态信号，实际内容以 agent 返回为准）
-                send({ type: 'reasoning', data: {} });
+                // 思考型模型的思考过程（流式转发给前端展示）
+                send({ type: 'reasoning', data: ev.text ?? '' });
                 break;
             }
             step = await gen.next();

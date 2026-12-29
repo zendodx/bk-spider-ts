@@ -4,7 +4,10 @@
  * 购房决策 AI 分析（ReAct 对话式）
  *
  * 用户以自然语言提问，Agent 在服务端自主调用只读数据工具取证
- * （库存/失效/手记/价格历史等），边查边答；工具调用过程以可折叠卡片展示。
+ * （库存/失效/手记/价格历史等），边查边答：
+ *   - AI 回答使用 Markdown 渲染（标题/列表/表格/代码块/引用等）；
+ *   - 工具调用卡片：执行中自动展开展示参数与状态，完成后自动折叠；
+ *   - 思考型模型的思考过程流式展示，可折叠查看；
  * 支持多轮追问、一键购房报告、会话持久化与恢复。
  */
 
@@ -13,10 +16,14 @@ import { useCityContext } from '@/lib/CityContext';
 
 // ─── 类型 ────────────────────────────────────────────────────────────────────
 
+type ToolStatus = 'running' | 'ok' | 'fail';
+
 interface ToolStep {
   name: string;
-  ok: boolean;
+  status: ToolStatus;
   summary: string;
+  /** 查询参数（格式化 JSON 字符串，用于展开时展示） */
+  args?: string;
 }
 
 interface ChatMsg {
@@ -24,10 +31,10 @@ interface ChatMsg {
   content: string;
   /** 该消息关联的工具调用（assistant 消息才有） */
   tools?: ToolStep[];
+  /** 思考型模型的思考过程（流式累积） */
+  reasoning?: string;
   /** 是否流式生成中 */
   streaming?: boolean;
-  /** 思考型模型思考中（尚未输出正文） */
-  thinking?: boolean;
 }
 
 interface SessionRow {
@@ -38,49 +45,169 @@ interface SessionRow {
   updated_at: string;
 }
 
-// ─── 轻量 Markdown 渲染 ─────────────────────────────────────────────────────
+// ─── 轻量 Markdown 渲染（标题/列表/表格/代码块/引用/分隔线/行内代码/加粗） ────
 
 function renderInline(text: string): React.ReactNode {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
-  return parts.map((p, i) =>
-    p.startsWith('**') && p.endsWith('**')
-      ? <strong key={i} className="font-semibold text-gray-800">{p.slice(2, -2)}</strong>
-      : p
-  );
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((p, i) => {
+    if (p.startsWith('**') && p.endsWith('**') && p.length > 4) {
+      return <strong key={i} className="font-semibold text-gray-800">{p.slice(2, -2)}</strong>;
+    }
+    if (p.startsWith('`') && p.endsWith('`') && p.length > 2) {
+      return <code key={i} className="px-1 py-0.5 rounded bg-gray-100 font-mono text-[12px] text-gray-700">{p.slice(1, -1)}</code>;
+    }
+    return p;
+  });
+}
+
+function splitTableRow(row: string): string[] {
+  return row.replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
 }
 
 function MarkdownView({ text }: { text: string }) {
-  return (
-    <div className="text-sm leading-relaxed text-gray-600 space-y-1">
-      {text.split('\n').map((line, i) => {
-        const t = line.trim();
-        const h = t.match(/^(#{1,4})\s+(.*)$/);
-        if (h) {
-          const level = h[1].length;
-          const cls = level <= 2
-            ? 'text-base font-bold text-gray-800 mt-4 mb-1'
-            : 'text-sm font-bold text-gray-700 mt-3 mb-1';
-          return <div key={i} className={cls}>{renderInline(h[2])}</div>;
-        }
-        if (/^[-*]\s+/.test(t)) {
-          return (
-            <div key={i} className="pl-4 flex gap-1.5">
-              <span className="text-gray-400">•</span>
-              <span className="flex-1">{renderInline(t.replace(/^[-*]\s+/, ''))}</span>
-            </div>
-          );
-        }
-        if (/^\d+\.\s+/.test(t)) {
-          return <div key={i} className="pl-4">{renderInline(t)}</div>;
-        }
-        if (t === '') return <div key={i} className="h-2" />;
-        return <div key={i}>{renderInline(t)}</div>;
-      })}
-    </div>
-  );
+  const lines = text.split('\n');
+  const blocks: React.ReactNode[] = [];
+  let i = 0;
+  let key = 0;
+
+  while (i < lines.length) {
+    const t = lines[i].trim();
+
+    // 代码块
+    if (t.startsWith('```')) {
+      const buf: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        buf.push(lines[i]);
+        i++;
+      }
+      i++; // 跳过闭合围栏
+      blocks.push(
+        <pre key={key++} className="my-2 px-3 py-2 rounded-lg bg-gray-900 text-gray-100 text-xs font-mono overflow-x-auto whitespace-pre">
+          {buf.join('\n')}
+        </pre>
+      );
+      continue;
+    }
+
+    // 表格：| a | b | 分隔行 | 数据行 |
+    if (t.startsWith('|') && i + 1 < lines.length && /^\|[\s:|-]+\|?$/.test(lines[i + 1].trim())) {
+      const header = splitTableRow(t);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        rows.push(splitTableRow(lines[i].trim()));
+        i++;
+      }
+      blocks.push(
+        <div key={key++} className="my-2 overflow-x-auto">
+          <table className="w-full text-xs border-collapse">
+            <thead>
+              <tr>
+                {header.map((c, j) => (
+                  <th key={j} className="border border-gray-200 bg-gray-50 px-2 py-1 text-left font-semibold text-gray-700">
+                    {renderInline(c)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, j) => (
+                <tr key={j} className="hover:bg-gray-50">
+                  {r.map((c, k) => (
+                    <td key={k} className="border border-gray-200 px-2 py-1 text-gray-600">
+                      {renderInline(c)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+
+    // 标题
+    const h = t.match(/^(#{1,4})\s+(.*)$/);
+    if (h) {
+      const level = h[1].length;
+      blocks.push(
+        <div key={key++} className={level <= 2 ? 'text-base font-bold text-gray-800 mt-4 mb-1' : 'text-sm font-bold text-gray-700 mt-3 mb-1'}>
+          {renderInline(h[2])}
+        </div>
+      );
+      i++;
+      continue;
+    }
+
+    // 引用块
+    if (t.startsWith('>')) {
+      const buf: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        buf.push(lines[i].trim().replace(/^>\s?/, ''));
+        i++;
+      }
+      blocks.push(
+        <div key={key++} className="my-2 pl-3 border-l-2 border-gray-300 text-gray-500 space-y-0.5">
+          {buf.map((l, j) => <div key={j}>{renderInline(l)}</div>)}
+        </div>
+      );
+      continue;
+    }
+
+    // 分隔线
+    if (/^(-{3,}|\*{3,})$/.test(t)) {
+      blocks.push(<hr key={key++} className="my-3 border-gray-200" />);
+      i++;
+      continue;
+    }
+
+    // 无序列表
+    if (/^[-*]\s+/.test(t)) {
+      const items: string[] = [];
+      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^[-*]\s+/, ''));
+        i++;
+      }
+      blocks.push(
+        <ul key={key++} className="pl-5 list-disc space-y-0.5 my-1">
+          {items.map((l, j) => <li key={j}>{renderInline(l)}</li>)}
+        </ul>
+      );
+      continue;
+    }
+
+    // 有序列表
+    if (/^\d+\.\s+/.test(t)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim());
+        i++;
+      }
+      blocks.push(
+        <ol key={key++} className="pl-5 list-decimal space-y-0.5 my-1">
+          {items.map((l, j) => <li key={j}>{renderInline(l)}</li>)}
+        </ol>
+      );
+      continue;
+    }
+
+    // 空行
+    if (t === '') {
+      i++;
+      continue;
+    }
+
+    // 普通段落
+    blocks.push(<div key={key++}>{renderInline(t)}</div>);
+    i++;
+  }
+
+  return <div className="text-sm leading-relaxed text-gray-600 space-y-1">{blocks}</div>;
 }
 
-// ─── 工具调用卡片 ────────────────────────────────────────────────────────────
+// ─── 工具调用卡片（执行中展开，完成后折叠） ─────────────────────────────────
 
 const TOOL_LABELS: Record<string, string> = {
   get_listing_dates: '采集日期',
@@ -93,20 +220,87 @@ const TOOL_LABELS: Record<string, string> = {
 };
 
 function ToolCard({ tool }: { tool: ToolStep }) {
+  const running = tool.status === 'running';
   const label = TOOL_LABELS[tool.name] ?? tool.name;
   return (
-    <div
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs ${
-        tool.ok === false
-          ? 'bg-red-50 text-red-500'
-          : 'bg-blue-50 text-blue-600'
+    <details
+      open={running}
+      className={`rounded-lg border text-xs transition-colors ${
+        running
+          ? 'border-blue-200 bg-blue-50/70'
+          : tool.status === 'ok'
+            ? 'border-gray-200 bg-white'
+            : 'border-red-200 bg-red-50'
       }`}
-      title={`${label}（${tool.name}）：${tool.summary}`}
     >
-      <span>{tool.ok === false ? '❌' : '🔍'}</span>
-      <span className="font-medium">{label}</span>
-      <span className="text-gray-400">{tool.summary}</span>
-    </div>
+      <summary className="cursor-pointer select-none flex items-center gap-1.5 px-2.5 py-1.5 font-medium list-none [&::-webkit-details-marker]:hidden">
+        <span className={running ? 'animate-pulse' : ''}>{running ? '⏳' : tool.status === 'ok' ? '🔍' : '❌'}</span>
+        <span className={running ? 'text-blue-600' : tool.status === 'ok' ? 'text-gray-600' : 'text-red-500'}>{label}</span>
+        <span className="text-gray-400 truncate max-w-[220px]" title={tool.summary}>
+          {running ? '查询中...' : tool.summary}
+        </span>
+      </summary>
+      <div className="px-3 py-2 border-t border-gray-200/70 space-y-1">
+        {tool.args && (
+          <div>
+            <span className="text-gray-400">查询参数：</span>
+            <pre className="mt-0.5 px-2 py-1 rounded bg-gray-50 border border-gray-100 font-mono text-[11px] text-gray-500 overflow-x-auto whitespace-pre-wrap">{tool.args}</pre>
+          </div>
+        )}
+        {!running && (
+          <div>
+            <span className="text-gray-400">结果摘要：</span>
+            <span className="text-gray-600">{tool.summary}</span>
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
+
+// ─── 数据取证过程（外层容器：任一工具执行中展开，全部完成后折叠） ───────────
+
+function ToolProcessView({ tools, streaming }: { tools: ToolStep[]; streaming: boolean }) {
+  const doneCount = tools.filter(t => t.status !== 'running').length;
+  const anyRunning = streaming && tools.some(t => t.status === 'running');
+  return (
+    <details
+      open={anyRunning}
+      className={`rounded-lg border text-xs ${anyRunning ? 'border-blue-200 bg-blue-50/40' : 'border-gray-200 bg-gray-50/60'}`}
+    >
+      <summary className="cursor-pointer select-none flex items-center gap-1.5 px-2.5 py-2 font-medium list-none [&::-webkit-details-marker]:hidden">
+        <span className={anyRunning ? 'animate-pulse' : ''}>🛠️</span>
+        <span className={anyRunning ? 'text-blue-600' : 'text-gray-600'}>数据取证过程</span>
+        <span className="text-gray-400">
+          {anyRunning ? `正在查询（已完成 ${doneCount} 次）` : `已完成 ${doneCount} 次查询`}
+        </span>
+        <span className="ml-auto text-gray-300 text-[10px]">点击展开/收起</span>
+      </summary>
+      <div className="px-2.5 pb-2 pt-1 space-y-1.5 border-t border-blue-100/70">
+        {tools.map((t, j) => (
+          <ToolCard key={`${t.name}-${j}`} tool={t} />
+        ))}
+      </div>
+    </details>
+  );
+}
+
+// ─── 思考过程（可折叠） ──────────────────────────────────────────────────────
+
+function ReasoningView({ text, streaming }: { text: string; streaming: boolean }) {
+  return (
+    <details open={streaming} className="rounded-lg border border-purple-200 bg-purple-50/50 text-xs">
+      <summary className="cursor-pointer select-none flex items-center gap-1.5 px-2.5 py-1.5 text-purple-500 font-medium list-none [&::-webkit-details-marker]:hidden">
+        <span className={streaming ? 'animate-pulse' : ''}>💭</span>
+        <span>思考过程</span>
+        {streaming && <span className="text-purple-300">思考中...</span>}
+        <span className="ml-auto text-purple-200 text-[10px]">点击展开/收起</span>
+      </summary>
+      <div className="px-3 py-2 border-t border-purple-100 text-gray-500 whitespace-pre-wrap leading-relaxed max-h-64 overflow-y-auto">
+        {text}
+        {streaming && <span className="inline-block w-1.5 h-3 ml-0.5 align-middle bg-purple-300 animate-pulse" />}
+      </div>
+    </details>
   );
 }
 
@@ -207,11 +401,23 @@ export default function AiSummaryPanel() {
         } else if (row.role === 'assistant' && row.content !== null) {
           msgs.push({ role: 'assistant', content: row.content, tools: [] });
         } else if (row.role === 'tool' && row.tool_calls_json) {
-          // 工具轨迹挂到最后一条 assistant 消息上
+          // 工具轨迹/思考内容挂到最后一条 assistant 消息上
           try {
-            const trace = JSON.parse(row.tool_calls_json) as { name: string; ok: boolean; summary: string }[];
+            const parsed = JSON.parse(row.tool_calls_json) as
+              | { reasoning_content?: string }
+              | { name: string; ok: boolean; summary: string }[];
             const last = [...msgs].reverse().find(m => m.role === 'assistant');
-            if (last) last.tools = trace.map(t => ({ name: t.name, ok: t.ok, summary: t.summary }));
+            if (!last) continue;
+            if (!Array.isArray(parsed) && typeof parsed.reasoning_content === 'string') {
+              // 思考型模型：思考内容随轨迹一起存储，折叠展示
+              last.reasoning = parsed.reasoning_content;
+            } else if (Array.isArray(parsed)) {
+              last.tools = parsed.map(t => ({
+                name: t.name,
+                status: t.ok ? 'ok' as const : 'fail' as const,
+                summary: t.summary,
+              }));
+            }
           } catch { /* 忽略轨迹解析失败 */ }
         }
       }
@@ -255,7 +461,7 @@ export default function AiSummaryPanel() {
     setMessages(prev => [
       ...prev,
       { role: 'user', content },
-      { role: 'assistant', content: '', tools: [], streaming: true },
+      { role: 'assistant', content: '', tools: [], reasoning: '', streaming: true },
     ]);
 
     // 纯函数式更新最后一条 assistant 消息（StrictMode 下更新函数会双次执行，
@@ -311,11 +517,14 @@ export default function AiSummaryPanel() {
               break;
             }
             case 'tool_start': {
-              const d = event.data as { name: string };
+              const d = event.data as { name: string; args?: Record<string, unknown> };
+              let argsStr = '';
+              try {
+                argsStr = d.args ? JSON.stringify(d.args, null, 2).slice(0, 400) : '';
+              } catch { argsStr = ''; }
               updateLastAssistant(m => ({
                 ...m,
-                thinking: false,
-                tools: [...(m.tools ?? []), { name: d.name, ok: true, summary: '查询中...' }],
+                tools: [...(m.tools ?? []), { name: d.name, status: 'running', summary: '查询中...', args: argsStr }],
               }));
               break;
             }
@@ -324,19 +533,21 @@ export default function AiSummaryPanel() {
               updateLastAssistant(m => {
                 const tools = [...(m.tools ?? [])];
                 const idx = tools.map(t => t.name).lastIndexOf(d.name);
-                if (idx >= 0) tools[idx] = { name: d.name, ok: d.ok, summary: d.summary };
+                if (idx >= 0) {
+                  tools[idx] = { ...tools[idx], status: d.ok ? 'ok' : 'fail', summary: d.summary };
+                }
                 return { ...m, tools };
               });
               break;
             }
             case 'reasoning': {
-              // 思考型模型思考中（尚未输出正文）
-              updateLastAssistant(m => (m.content ? m : { ...m, thinking: true }));
+              const d = event.data as string;
+              if (d) updateLastAssistant(m => ({ ...m, reasoning: (m.reasoning ?? '') + d }));
               break;
             }
             case 'delta': {
               const d = event.data as string;
-              updateLastAssistant(m => ({ ...m, content: m.content + d, thinking: false }));
+              updateLastAssistant(m => ({ ...m, content: m.content + d }));
               break;
             }
             case 'error': {
@@ -516,10 +727,13 @@ export default function AiSummaryPanel() {
                   </div>
                 ) : (
                   <div className="space-y-2">
+                    {/* 思考过程（可折叠，生成中默认展开） */}
+                    {msg.reasoning && (
+                      <ReasoningView text={msg.reasoning} streaming={!!msg.streaming && !msg.content} />
+                    )}
+                    {/* 数据取证过程（外层容器，执行中展开/完成后折叠，内部可查看每次查询详情） */}
                     {msg.tools && msg.tools.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {msg.tools.map((t, j) => <ToolCard key={`${t.name}-${j}`} tool={t} />)}
-                      </div>
+                      <ToolProcessView tools={msg.tools} streaming={!!msg.streaming} />
                     )}
                     {msg.content ? (
                       <div className="px-4 py-3 rounded-2xl rounded-tl-sm bg-gray-50 border border-gray-100">
@@ -528,11 +742,7 @@ export default function AiSummaryPanel() {
                           <span className="inline-block w-2 h-4 ml-1 align-middle bg-blue-400 animate-pulse" />
                         )}
                       </div>
-                    ) : msg.thinking && msg.streaming ? (
-                      <div className="px-4 py-2 text-xs text-gray-400 flex items-center gap-1.5">
-                        <span className="animate-pulse">💭</span> 深度思考中...
-                      </div>
-                    ) : msg.streaming ? (
+                    ) : !msg.reasoning && msg.tools?.length === 0 && msg.streaming ? (
                       <div className="px-4 py-2 text-xs text-gray-400">AI 正在思考...</div>
                     ) : null}
                   </div>

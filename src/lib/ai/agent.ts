@@ -26,7 +26,7 @@ export interface AgentEvent {
   args?: Record<string, unknown>;
   /** tool_result: 是否成功 */
   ok?: boolean;
-  /** tool_result: 简短摘要；delta: 文本增量 */
+  /** tool_result: 简短摘要；delta/reasoning: 文本增量 */
   text?: string;
 }
 
@@ -226,7 +226,7 @@ async function* consumeStream(
       yield { type: 'delta', text: chunk.contentDelta };
     }
     if (chunk.reasoningDelta) {
-      yield { type: 'reasoning' };
+      yield { type: 'reasoning', text: chunk.reasoningDelta };
     }
     step = await gen.next();
   }
