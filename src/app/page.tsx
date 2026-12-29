@@ -17,6 +17,10 @@ import AiSummaryPanel from '@/components/AiSummaryPanel';
 import { useTheme, THEME_OPTIONS } from '@/lib/theme';
 import { useCityContext } from '@/lib/CityContext';
 
+/** 应用名称与版本（升级版本时需同步修改根目录 package.json 的 version 字段） */
+const APP_NAME = 'BK找房';
+const APP_VERSION = '1.0.0';
+
 type Tab = 'spider' | 'predict' | 'loan' | 'stats' | 'listings' | 'expired' | 'community' | 'sunlight' | 'favorites' | 'cleaner' | 'settings' | 'backup' | 'ai-analysis';
 
 interface MenuItem {
@@ -131,10 +135,24 @@ export default function Home() {
         style={{ background: 'var(--header-bg)', borderColor: 'var(--border)' }}
       >
         <span className="text-2xl">🏡</span>
-        <h1 className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>贝壳找房爬虫</h1>
+        <div className="flex items-start gap-1">
+          <h1 className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>{APP_NAME}</h1>
+          {/* 版本号徽标（logo 右上角，参与文档流避免与右侧城市选择重叠） */}
+          <span
+            className="text-[10px] leading-none font-medium px-1.5 py-0.5 rounded-full select-none"
+            title={`${APP_NAME} v${APP_VERSION}`}
+            style={{
+              color: '#3b82f6',
+              background: 'rgba(59, 130, 246, 0.1)',
+              border: '1px solid rgba(59, 130, 246, 0.35)',
+            }}
+          >
+            v{APP_VERSION}
+          </span>
+        </div>
 
         {/* Logo 右侧：城市选择下拉框 */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 ml-1">
           <select
             value={selectedCity}
             onChange={e => setSelectedCity(e.target.value)}

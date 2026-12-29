@@ -4,8 +4,8 @@ import { ThemeProvider } from '@/lib/theme';
 import { CityProvider } from '@/lib/CityContext';
 
 export const metadata: Metadata = {
-  title: '贝壳找房爬虫',
-  description: '贝壳找房数据采集 Web 应用',
+  title: 'BK找房',
+  description: '贝壳房源数据采集与分析工具',
 };
 
 export default function RootLayout({

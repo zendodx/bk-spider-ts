@@ -20,6 +20,8 @@ interface Settings {
   dbPath: string;
   cityHostMap: Record<string, string>;
   qwenApiKey: string;
+  qwenApiKeyConfigured?: boolean;
+  clearQwenApiKey?: boolean;
   qwenModel: string;
   qwenBaseUrl: string;
 }
@@ -84,11 +86,14 @@ export default function SettingsPanel() {
   }, []);
 
   const saveSettings = async () => {
-    await fetch('/api/settings', {
+    const response = await fetch('/api/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: settings }),
     });
+    const result = await response.json();
+    if (!response.ok || !result.success) return;
+    if (result.data) setSettings({ ...result.data, clearQwenApiKey: false });
     // 设置保存后刷新全局城市列表
     await reloadCityMap();
     setSaved(true);
@@ -334,7 +339,7 @@ export default function SettingsPanel() {
           <h3 className="text-sm font-bold text-gray-800 mb-1">🤖 AI 验证码识别</h3>
           <p className="text-xs text-gray-400 mb-4">
             配置通义千问视觉模型后，爬虫遇到极验验证码会先由 AI 自动尝试通过，失败则回退人工接管。
-            API Key 请在阿里云百炼平台获取，留空则禁用此功能。
+            API Key 请在阿里云百炼平台获取。密钥不会读回，留空保存会保留已有密钥；清空需显式勾选。
           </p>
           <div className="grid grid-cols-2 gap-3">
             <div className="col-span-2">
@@ -342,10 +347,18 @@ export default function SettingsPanel() {
               <input
                 type="password"
                 value={settings.qwenApiKey}
-                onChange={e => setSettings(p => ({ ...p, qwenApiKey: e.target.value }))}
-                placeholder="sk-...（留空禁用 AI 识别）"
+                onChange={e => setSettings(p => ({ ...p, qwenApiKey: e.target.value, clearQwenApiKey: false }))}
+                placeholder={settings.qwenApiKeyConfigured ? '已配置密钥（留空保持不变）' : 'sk-...（尚未配置密钥）'}
                 className="w-full px-3 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
+              <label className="mt-2 flex items-center gap-2 text-xs text-gray-600">
+                <input
+                  type="checkbox"
+                  checked={settings.clearQwenApiKey ?? false}
+                  onChange={e => setSettings(p => ({ ...p, clearQwenApiKey: e.target.checked, qwenApiKey: '' }))}
+                />
+                保存时清空已存 API Key
+              </label>
             </div>
             <div>
               <label className="block text-xs font-medium text-gray-600 mb-1">视觉模型</label>

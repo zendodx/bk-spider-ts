@@ -39,6 +39,26 @@ export interface ListingRow {
   prev_crawl_date: string | null;
 }
 
+class InvalidQuery extends Error {}
+
+function numericParam(params: URLSearchParams, key: string): number | undefined {
+  const raw = params.get(key);
+  if (raw === null) return undefined;
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw) || !Number.isFinite(Number(raw))) {
+    throw new InvalidQuery(`${key} 必须为有限非负数字`);
+  }
+  return Number(raw);
+}
+
+function integerParam(params: URLSearchParams, key: string, fallback: number): number {
+  const raw = params.get(key);
+  if (raw === null) return fallback;
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) < 1) {
+    throw new InvalidQuery(`${key} 必须为正整数`);
+  }
+  return Number(raw);
+}
+
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
@@ -52,29 +72,66 @@ export async function GET(request: NextRequest) {
     const excludeOneFloor  = searchParams.get('excludeOneFloor') === 'true';
     // 楼层类型筛选：逗号分隔，如 "低楼层,中楼层"；空字符串=不过滤
     const floorTypes       = (searchParams.get('floorTypes') ?? '').split(',').map(s => s.trim()).filter(Boolean);
-    const areaMin        = parseFloat(searchParams.get('areaMin') ?? '');
-    const areaMax        = parseFloat(searchParams.get('areaMax') ?? '');
+    const areaMin = numericParam(searchParams, 'areaMin');
+    const areaMax = numericParam(searchParams, 'areaMax');
+    const totalPriceMin = numericParam(searchParams, 'totalPriceMin');
+    const totalPriceMax = numericParam(searchParams, 'totalPriceMax');
+    const detailUrl = searchParams.get('detailUrl')?.trim() ?? '';
+    const exactCommunity = searchParams.get('exactCommunity') === 'true';
+    for (const key of ['excludeBasement', 'excludeLowFloor', 'excludeTwoFloor', 'excludeOneFloor', 'exactCommunity']) {
+      if (searchParams.has(key) && !['true', 'false'].includes(searchParams.get(key)!)) {
+        throw new InvalidQuery(`${key} 必须为 true 或 false`);
+      }
+    }
+    if (searchParams.has('detailUrl') && (!detailUrl || detailUrl.length > 2048)) throw new InvalidQuery('detailUrl 长度无效');
+    if (floorTypes.some(value => !['低楼层', '中楼层', '高楼层'].includes(value)) || new Set(floorTypes).size !== floorTypes.length) {
+      throw new InvalidQuery('floorTypes 必须为不重复的低楼层、中楼层或高楼层');
+    }
+    if ((areaMin !== undefined && areaMax !== undefined && areaMin > areaMax)
+      || (totalPriceMin !== undefined && totalPriceMax !== undefined && totalPriceMin > totalPriceMax)) {
+      throw new InvalidQuery('最小值不能大于最大值');
+    }
+    if (crawlDate && (!/^\d{4}-\d{2}-\d{2}$/.test(crawlDate)
+      || !Number.isFinite(Date.parse(`${crawlDate}T00:00:00Z`))
+      || new Date(`${crawlDate}T00:00:00Z`).toISOString().slice(0, 10) !== crawlDate)) {
+      throw new InvalidQuery('crawlDate 必须为有效的 YYYY-MM-DD 日期');
+    }
     // 排序字段白名单，防注入
     const allowedOrder   = ['unit_price', 'total_price', 'area', 'created_at'];
     const rawOrderBy     = searchParams.get('orderBy')?.trim() ?? 'unit_price';
-    const orderBy        = allowedOrder.includes(rawOrderBy) ? rawOrderBy : 'unit_price';
-    const order          = searchParams.get('order') === 'desc' ? 'DESC' : 'ASC';
-    const limit          = Math.min(parseInt(searchParams.get('limit') ?? '500', 10), 1000);
+    if (!allowedOrder.includes(rawOrderBy)) throw new InvalidQuery('orderBy 不在允许的排序字段中');
+    const orderBy = rawOrderBy;
+    const rawOrder = searchParams.get('order') ?? 'asc';
+    if (!['asc', 'desc'].includes(rawOrder)) throw new InvalidQuery('order 必须为 asc 或 desc');
+    const order = rawOrder === 'desc' ? 'DESC' : 'ASC';
+    const requestedLimit = integerParam(searchParams, 'limit', 500);
+    const paginated = searchParams.has('page') || searchParams.has('pageSize');
+    const page = integerParam(searchParams, 'page', 1);
+    const requestedPageSize = integerParam(searchParams, 'pageSize', 50);
+    const limit = Math.min(paginated ? requestedPageSize : requestedLimit, 1000);
+    const offset = paginated ? (page - 1) * limit : 0;
+    if (!Number.isSafeInteger(offset)) throw new InvalidQuery('分页偏移过大');
 
-    if (!community) {
+    if (!community && !detailUrl) {
       return Response.json(
-        { success: false, error: '参数缺失：community 为必填项', data: [] },
+        { success: false, error: '参数缺失：community 或 detailUrl 至少提供一项', data: [] },
         { status: 400 }
       );
     }
 
     const db = getDb(getDBPath());
 
-    const conditions: string[] = ['is_deleted = 0'];
+    const conditions: string[] = ['is_deleted = 0', 'detail_url IS NOT NULL'];
     const params: unknown[] = [];
 
-    conditions.push('community LIKE ?');
-    params.push(`%${community}%`);
+    if (community) {
+      conditions.push(exactCommunity ? 'community = ?' : 'community LIKE ?');
+      params.push(exactCommunity ? community : `%${community}%`);
+    }
+    if (detailUrl) {
+      conditions.push('detail_url = ?');
+      params.push(detailUrl);
+    }
 
     if (city) {
       conditions.push('city LIKE ?');
@@ -115,16 +172,34 @@ export async function GET(request: NextRequest) {
       for (const ft of floorTypes) params.push(`%${ft}%`);
     }
 
-    if (!isNaN(areaMin)) {
+    if (areaMin !== undefined) {
       conditions.push('area >= ?');
       params.push(areaMin);
     }
-    if (!isNaN(areaMax)) {
+    if (areaMax !== undefined) {
       conditions.push('area <= ?');
       params.push(areaMax);
     }
 
+    if (totalPriceMin !== undefined) {
+      conditions.push('total_price >= ?');
+      params.push(totalPriceMin);
+    }
+    if (totalPriceMax !== undefined) {
+      conditions.push('total_price <= ?');
+      params.push(totalPriceMax);
+    }
+
     const where = conditions.join(' AND ');
+    // Break equal-timestamp ties by id so count and pagination contain one row per URL.
+    const from = `
+      FROM house_listings t
+      INNER JOIN (
+        SELECT id, ROW_NUMBER() OVER (PARTITION BY detail_url ORDER BY created_at DESC, id DESC) AS row_rank
+        FROM house_listings WHERE ${where}
+      ) dedup ON t.id = dedup.id AND dedup.row_rank = 1
+    `;
+    const total = (db.prepare(`SELECT COUNT(*) AS total ${from}`).get(...params) as { total: number }).total;
 
     // 按 detail_url 去重，保留 created_at 最新的那一行
     // 通过相关标量子查询获取上一次采集日期的价格，用于趋势展示
@@ -180,25 +255,30 @@ export async function GET(request: NextRequest) {
           ORDER BY h4.created_at DESC
           LIMIT 1
         ) AS prev_crawl_date
-      FROM house_listings t
-      INNER JOIN (
-        SELECT detail_url, MAX(created_at) AS max_created
-        FROM house_listings
-        WHERE ${where}
-        GROUP BY detail_url
-      ) dedup
-        ON t.detail_url = dedup.detail_url
-       AND t.created_at = dedup.max_created
-      WHERE ${where}
-      ORDER BY t.${orderBy} ${order}
-      LIMIT ?
+      ${from}
+      ORDER BY t.${orderBy} ${order}, t.id DESC
+      LIMIT ? OFFSET ?
     `;
 
-    // 子查询和外层 WHERE 各用一份 params，最后加 limit
-    const rows = db.prepare(sql).all(...params, ...params, limit) as ListingRow[];
-
-    return Response.json({ success: true, data: rows, total: rows.length });
+    const rows = db.prepare(sql).all(...params, limit, offset) as ListingRow[];
+    const hasMore = offset + rows.length < total;
+    return Response.json({
+      success: true, data: rows, total,
+      ...(paginated ? { page, pageSize: limit } : {}),
+      meta: {
+        mode: paginated ? 'pagination' : 'limit',
+        page: paginated ? page : 1,
+        pageSize: limit,
+        offset,
+        returned: rows.length,
+        totalPages: Math.ceil(total / limit),
+        hasMore,
+        truncated: hasMore || offset > 0,
+        capped: paginated ? requestedPageSize > limit : requestedLimit > limit,
+      },
+    });
   } catch (e) {
+    if (e instanceof InvalidQuery) return Response.json({ success: false, error: e.message, data: [] }, { status: 400 });
     return Response.json({ success: false, error: String(e), data: [] }, { status: 500 });
   }
 }

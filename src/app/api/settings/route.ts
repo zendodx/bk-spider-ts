@@ -74,31 +74,44 @@ const DEFAULT_SETTINGS: AppSettings = {
   aiMaxAttempts: 20,
 };
 
+function publicSettings(settings: AppSettings) {
+  // Only publish known configuration fields, never arbitrary persisted secrets.
+  const data = Object.fromEntries(Object.keys(DEFAULT_SETTINGS).map(key => [key, settings[key as keyof AppSettings]]));
+  return { ...data, qwenApiKey: '', qwenApiKeyConfigured: Boolean(settings.qwenApiKey?.trim()) };
+}
+
 export async function GET() {
   try {
     if (!fs.existsSync(SETTINGS_FILE)) {
-      return Response.json({ success: true, data: DEFAULT_SETTINGS });
+      return Response.json({ success: true, data: publicSettings(DEFAULT_SETTINGS) }, { headers: { 'Cache-Control': 'no-store' } });
     }
 
-const content = fs.readFileSync(SETTINGS_FILE, 'utf-8');
-const saved = JSON.parse(content);
-// 旧默认值迁移：50 页 / 10 次是历史默认值（用户未曾主动配置），自动升级为新默认值 500 页 / 20 次并写回
-let migrated = false;
-if (saved.maxPage === 50) { saved.maxPage = 500; migrated = true; }
-if (saved.aiMaxAttempts === 10) { saved.aiMaxAttempts = 20; migrated = true; }
-if (migrated) {
-  fs.writeFileSync(SETTINGS_FILE, JSON.stringify(saved, null, 2), 'utf-8');
-}
-const data = { ...DEFAULT_SETTINGS, ...saved };
-return Response.json({ success: true, data });
+    const content = fs.readFileSync(SETTINGS_FILE, 'utf-8');
+    const saved = JSON.parse(content);
+    // 保留历史默认值迁移。
+    let migrated = false;
+    if (saved.maxPage === 50) { saved.maxPage = 500; migrated = true; }
+    if (saved.aiMaxAttempts === 10) { saved.aiMaxAttempts = 20; migrated = true; }
+    if (migrated) {
+      fs.writeFileSync(SETTINGS_FILE, JSON.stringify(saved, null, 2), 'utf-8');
+    }
+    const data = { ...DEFAULT_SETTINGS, ...saved };
+    return Response.json({ success: true, data: publicSettings(data) }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (e) {
-    return Response.json({ success: true, data: DEFAULT_SETTINGS });
+    return Response.json({ success: true, data: publicSettings(DEFAULT_SETTINGS) }, { headers: { 'Cache-Control': 'no-store' } });
   }
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const { data } = await request.json();
+    const body = await request.json();
+    const { data } = body ?? {};
+    if (!data || typeof data !== 'object' || Array.isArray(data)
+      || (data.qwenApiKey !== undefined && typeof data.qwenApiKey !== 'string')
+      || (data.clearQwenApiKey !== undefined && typeof data.clearQwenApiKey !== 'boolean')
+      || (body.clearQwenApiKey !== undefined && typeof body.clearQwenApiKey !== 'boolean')) {
+      return Response.json({ success: false, error: '设置参数无效' }, { status: 400 });
+    }
 
     const dir = path.dirname(SETTINGS_FILE);
     if (!fs.existsSync(dir)) {
@@ -115,11 +128,17 @@ export async function POST(request: NextRequest) {
       // 文件损坏则视为无历史值
     }
 
-    const merged = { ...DEFAULT_SETTINGS, ...existing, ...data };
+    const updates = Object.fromEntries(Object.entries(data).filter(([key]) => key in DEFAULT_SETTINGS));
+    // A blank input is the masked/unchanged value; clearing requires an explicit flag.
+    if (typeof updates.qwenApiKey !== 'string' || !updates.qwenApiKey.trim()) delete updates.qwenApiKey;
+    if (data.clearQwenApiKey === true || body.clearQwenApiKey === true) updates.qwenApiKey = '';
+    const merged = { ...DEFAULT_SETTINGS, ...existing, ...updates };
+    delete (merged as Record<string, unknown>).qwenApiKeyConfigured;
+    delete (merged as Record<string, unknown>).clearQwenApiKey;
     fs.writeFileSync(SETTINGS_FILE, JSON.stringify(merged, null, 2), 'utf-8');
 
-    return Response.json({ success: true, message: '设置已保存' });
+    return Response.json({ success: true, message: '设置已保存', data: publicSettings(merged) });
   } catch (e) {
-    return Response.json({ success: false, error: String(e) }, { status: 500 });
+    return Response.json({ success: false, error: '设置保存失败' }, { status: 500 });
   }
 }
