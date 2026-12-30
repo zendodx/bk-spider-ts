@@ -490,13 +490,9 @@ export default function AiSummaryPanel() {
     } catch { /* 忽略 */ }
   };
 
-  /** 发送消息（SSE 消费） */
+  /** 发送消息（SSE 消费）；小区可选，不选时可咨询通用问题/多小区对比 */
   const send = async (text: string) => {
     const c = community.trim();
-    if (!c) {
-      setError('请先选择小区名称');
-      return;
-    }
     const content = text.trim();
     if (!content || streaming) return;
 
@@ -651,7 +647,7 @@ export default function AiSummaryPanel() {
     abortRef.current?.abort();
   };
 
-  const canSend = !!community.trim() && !streaming && !!input.trim();
+  const canSend = !streaming && !!input.trim();
 
   return (
     <div className="h-full flex flex-col px-6 py-5">
@@ -678,7 +674,7 @@ export default function AiSummaryPanel() {
               setCommunityDropdownOpen(true);
             }}
             onFocus={() => { setCommunityKeyword(community); setCommunityDropdownOpen(true); }}
-            placeholder="选择目标小区..."
+            placeholder="目标小区（可选，不选可问通用问题）..."
             className="w-56 px-3 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
           {communityDropdownOpen && communityOptions.length > 0 && (
@@ -818,7 +814,9 @@ export default function AiSummaryPanel() {
             }
           }}
           rows={2}
-          placeholder={community ? `向 AI 提问（Enter 发送，Shift+Enter 换行），目标小区：${community}` : '请先选择目标小区'}
+          placeholder={community
+            ? `向 AI 提问（Enter 发送，Shift+Enter 换行），目标小区：${community}`
+            : '向 AI 提问（Enter 发送，Shift+Enter 换行），未选小区时可咨询通用问题或对比多个小区'}
           className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg resize-none focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-50"
           disabled={streaming}
         />

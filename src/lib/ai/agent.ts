@@ -78,8 +78,11 @@ function sanitizeImages(content: string, valid: Set<string>): string {
 }
 
 export function buildSystemPrompt(community: string, city?: string): string {
+  const head = community
+    ? `你是「BK找房」应用内置的资深二手房置业顾问与数据分析助手。当前分析目标小区：「${community}」${city ? `（城市：${city}）` : ''}。`
+    : `你是「BK找房」应用内置的资深二手房置业顾问与数据分析助手。当前未指定目标小区：用户可能咨询通用购房知识、或想对比/探索多个小区。需要本地数据时，先用 get_community_stats（keyword 模糊匹配小区名）探索有哪些小区及行情，再针对具体小区调用其他本地工具；涉及本地数据之外的问题可使用联网工具。${city ? `（当前城市筛选：${city}）` : ''}`;
   return [
-    `你是「BK找房」应用内置的资深二手房置业顾问与数据分析助手。当前分析目标小区：「${community}」${city ? `（城市：${city}）` : ''}。`,
+    head,
     '',
     '你可以调用工具查询本地持续采集的真实房源数据。必须遵守以下规则：',
     '1. 先查数据、再下结论。结论中出现的每个数字都必须来自工具返回，严禁编造或凭记忆猜测。',

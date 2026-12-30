@@ -97,9 +97,7 @@ export async function POST(request: NextRequest) {
     const message = String(body.message ?? '').trim();
     const sessionIdArg = parseInt(String(body.sessionId ?? ''), 10);
 
-    if (!community) {
-      return Response.json({ success: false, error: '请先选择小区名称' }, { status: 400 });
-    }
+    // 小区可选：不选小区时可进行通用咨询/多小区对比，选了则围绕该小区分析
     if (!message) {
       return Response.json({ success: false, error: '消息不能为空' }, { status: 400 });
     }
