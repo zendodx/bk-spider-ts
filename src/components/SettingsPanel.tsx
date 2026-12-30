@@ -25,6 +25,10 @@ interface Settings {
   qwenModel: string;
   qwenTextModel: string;
   qwenBaseUrl: string;
+  searchProvider: string;
+  searchApiKey: string;
+  searchApiKeyConfigured?: boolean;
+  clearSearchApiKey?: boolean;
 }
 
 interface MappingEntry {
@@ -53,6 +57,8 @@ export default function SettingsPanel() {
     qwenModel: 'qwen-vl-max-latest',
     qwenTextModel: 'qwen-max',
     qwenBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    searchProvider: 'none',
+    searchApiKey: '',
   });
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [mappingEntries, setMappingEntries] = useState<MappingEntry[]>([]);
@@ -414,6 +420,55 @@ export default function SettingsPanel() {
             )}
           </div>
           <p className="text-xs text-gray-400 mt-2">💡 模型可输入预设值或任意 DashScope 支持的模型名，保存后下次遇到验证码即生效，无需重启</p>
+        </section>
+
+        {/* 联网搜索 */}
+        <section className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
+          <h3 className="text-sm font-bold text-gray-800 mb-1">🌐 联网搜索（AI 分析）</h3>
+          <p className="text-xs text-gray-400 mb-4">
+            为「AI 分析」提供联网检索能力：查询房贷政策、LPR 利率、楼市资讯等本地数据库之外的信息。
+            默认禁用；搜索结果中的内容仅作参考，不会替代本地房源数据。
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">搜索源</label>
+              <input
+                type="text"
+                list="search-providers"
+                value={settings.searchProvider}
+                onChange={e => setSettings(p => ({ ...p, searchProvider: e.target.value }))}
+                placeholder="none"
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <datalist id="search-providers">
+                <option value="none" />
+                <option value="bocha" />
+                <option value="bing_cn" />
+                <option value="baidu" />
+                <option value="tavily" />
+                <option value="duckduckgo" />
+              </datalist>
+              <p className="text-xs text-gray-400 mt-1">国内推荐：bocha（需 Key）/ bing_cn、baidu（免 Key）；tavily（需 Key）；duckduckgo 部分网络不可用；none 禁用</p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">搜索源 API Key</label>
+              <input
+                type="password"
+                value={settings.searchApiKey}
+                onChange={e => setSettings(p => ({ ...p, searchApiKey: e.target.value, clearSearchApiKey: false }))}
+                placeholder={settings.searchApiKeyConfigured ? '已配置密钥（留空保持不变）' : '仅 bocha/tavily 需要（bing_cn/baidu 免 Key）'}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <label className="mt-2 flex items-center gap-2 text-xs text-gray-600">
+                <input
+                  type="checkbox"
+                  checked={settings.clearSearchApiKey ?? false}
+                  onChange={e => setSettings(p => ({ ...p, clearSearchApiKey: e.target.checked, searchApiKey: '' }))}
+                />
+                保存时清空已存 Key
+              </label>
+            </div>
+          </div>
         </section>
 
         {/* 小区映射管理 */}

@@ -39,6 +39,10 @@ interface AppSettings {
   aiCaptchaEnabled: boolean;
   /** AI 验证码求解：单次验证码最大尝试轮数 */
   aiMaxAttempts: number;
+  /** AI 分析联网搜索：搜索源（none/tavily/bocha/duckduckgo） */
+  searchProvider: string;
+  /** AI 分析联网搜索：搜索源 API Key（tavily/bocha 需要） */
+  searchApiKey: string;
 }
 
 const DEFAULT_CITY_HOST_MAP: Record<string, string> = {
@@ -75,12 +79,20 @@ const DEFAULT_SETTINGS: AppSettings = {
   qwenBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
   aiCaptchaEnabled: true,
   aiMaxAttempts: 20,
+  searchProvider: 'none',
+  searchApiKey: '',
 };
 
 function publicSettings(settings: AppSettings) {
   // Only publish known configuration fields, never arbitrary persisted secrets.
   const data = Object.fromEntries(Object.keys(DEFAULT_SETTINGS).map(key => [key, settings[key as keyof AppSettings]]));
-  return { ...data, qwenApiKey: '', qwenApiKeyConfigured: Boolean(settings.qwenApiKey?.trim()) };
+  return {
+    ...data,
+    qwenApiKey: '',
+    qwenApiKeyConfigured: Boolean(settings.qwenApiKey?.trim()),
+    searchApiKey: '',
+    searchApiKeyConfigured: Boolean(settings.searchApiKey?.trim()),
+  };
 }
 
 export async function GET() {
@@ -135,6 +147,8 @@ export async function POST(request: NextRequest) {
     // A blank input is the masked/unchanged value; clearing requires an explicit flag.
     if (typeof updates.qwenApiKey !== 'string' || !updates.qwenApiKey.trim()) delete updates.qwenApiKey;
     if (data.clearQwenApiKey === true || body.clearQwenApiKey === true) updates.qwenApiKey = '';
+    if (typeof updates.searchApiKey !== 'string' || !updates.searchApiKey.trim()) delete updates.searchApiKey;
+    if (data.clearSearchApiKey === true) updates.searchApiKey = '';
     const merged = { ...DEFAULT_SETTINGS, ...existing, ...updates };
     delete (merged as Record<string, unknown>).qwenApiKeyConfigured;
     delete (merged as Record<string, unknown>).clearQwenApiKey;
