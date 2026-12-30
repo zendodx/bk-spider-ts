@@ -47,14 +47,47 @@ interface SessionRow {
 
 // ─── 轻量 Markdown 渲染（标题/列表/表格/代码块/引用/分隔线/行内代码/加粗） ────
 
+/**
+ * Markdown 图片（安全约束：仅允许站内图片代理路径，防止模型编造任意外链）
+ */
+function MarkdownImage({ src, alt }: { src: string; alt: string }) {
+  const [failed, setFailed] = useState(false);
+  if (!src.startsWith('/api/proxy/image?url=')) {
+    return <span className="text-gray-400 text-xs">[忽略非法图片链接：{alt || src.slice(0, 40)}]</span>;
+  }
+  if (failed) {
+    return (
+      <span className="block my-2 px-3 py-2 rounded-lg border border-dashed border-gray-300 bg-gray-50 text-xs text-gray-400">
+        🖼️ 房源图片加载失败（{alt || '图片'}）
+      </span>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      className="block max-h-72 rounded-lg border border-gray-200 my-2 hover:shadow-md transition-shadow"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+/** 图片语法 token：![alt](url) */
+const MD_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/;
+
 function renderInline(text: string): React.ReactNode {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`|!\[[^\]]*\]\([^)\s]+\))/g);
   return parts.map((p, i) => {
     if (p.startsWith('**') && p.endsWith('**') && p.length > 4) {
       return <strong key={i} className="font-semibold text-gray-800">{p.slice(2, -2)}</strong>;
     }
     if (p.startsWith('`') && p.endsWith('`') && p.length > 2) {
       return <code key={i} className="px-1 py-0.5 rounded bg-gray-100 font-mono text-[12px] text-gray-700">{p.slice(1, -1)}</code>;
+    }
+    const img = p.match(MD_IMAGE_RE);
+    if (img) {
+      return <MarkdownImage key={i} src={img[2]} alt={img[1]} />;
     }
     return p;
   });
@@ -195,6 +228,14 @@ function MarkdownView({ text }: { text: string }) {
 
     // 空行
     if (t === '') {
+      i++;
+      continue;
+    }
+
+    // 独立成行的图片
+    const imgOnly = t.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+    if (imgOnly) {
+      blocks.push(<MarkdownImage key={key++} src={imgOnly[2]} alt={imgOnly[1]} />);
       i++;
       continue;
     }
@@ -562,7 +603,13 @@ export default function AiSummaryPanel() {
               break;
             }
             case 'finished': {
-              updateLastAssistant(m => ({ ...m, streaming: false }));
+              const d = event.data as { content?: string };
+              updateLastAssistant(m => ({
+                ...m,
+                streaming: false,
+                // 以服务端消毒后的最终内容为准（剔除编造的图片链接等）
+                ...(typeof d.content === 'string' ? { content: d.content } : {}),
+              }));
               fetchSessions();
               break;
             }

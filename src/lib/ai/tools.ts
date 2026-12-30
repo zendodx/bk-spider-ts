@@ -70,7 +70,7 @@ export const AI_TOOLS: ToolSchema[] = [
     type: 'function',
     function: {
       name: 'get_listings',
-      description: '查询小区某采集日的在架房源明细（可按户型/面积/总价/楼层筛选）。单价单位为元/平，总价单位为万',
+      description: '查询小区某采集日的在架房源明细（可按户型/面积/总价/楼层筛选），部分行含 image 字段（已包装好的站内图片代理 URL，可直接用于 Markdown 图片语法）。单价单位为元/平，总价单位为万',
       parameters: {
         type: 'object',
         properties: {
@@ -307,7 +307,7 @@ async function toolGetListings(args: Record<string, unknown>) {
   // 注意：conds 中的条件使用 h. 前缀，子查询必须带 h 别名
   const rows = db.prepare(`
     SELECT h.detail_url, h.title, h.house_type, h.area, h.unit_price, h.total_price,
-           h.floor_info, h.orientation, h.tags, h.follow_count, h.build_year
+           h.floor_info, h.orientation, h.tags, h.follow_count, h.build_year, h.header_image
     FROM house_listings h
     INNER JOIN (
       SELECT detail_url, MAX(id) AS max_id
@@ -337,6 +337,10 @@ async function toolGetListings(args: Record<string, unknown>) {
       tags: r.tags,
       follow_count: r.follow_count,
       build_year: r.build_year,
+      // 站内图片代理 URL（绕过贝壳 CDN 防盗链），模型可直接用于 Markdown 图片语法，原样使用勿改写。
+      // 注意：贝壳 CDN 仅接受 header_image 原样的尺寸参数（实测 w_280,h_210 可用，
+      // 改写为其他尺寸或去掉后缀均会被 CDN 拒绝 403/400），故严禁改写
+      image: r.header_image ? `/api/proxy/image?url=${encodeURIComponent(String(r.header_image))}` : null,
     })),
   };
 }

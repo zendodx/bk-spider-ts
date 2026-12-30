@@ -192,6 +192,8 @@ export async function POST(request: NextRequest) {
               rounds: step.value.rounds,
               toolCalls: step.value.toolCallsCount,
               trace,
+              // 已消毒（剔除编造图片链接）的最终内容，前端以此覆盖流式累积内容
+              content: step.value.content,
             },
           });
         } catch (e) {
