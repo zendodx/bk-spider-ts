@@ -29,6 +29,9 @@ interface Settings {
   searchApiKey: string;
   searchApiKeyConfigured?: boolean;
   clearSearchApiKey?: boolean;
+  amapKey: string;
+  amapKeyConfigured?: boolean;
+  clearAmapKey?: boolean;
 }
 
 interface MappingEntry {
@@ -59,6 +62,7 @@ export default function SettingsPanel() {
     qwenBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     searchProvider: 'none',
     searchApiKey: '',
+    amapKey: '',
   });
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [mappingEntries, setMappingEntries] = useState<MappingEntry[]>([]);
@@ -464,6 +468,35 @@ export default function SettingsPanel() {
                   type="checkbox"
                   checked={settings.clearSearchApiKey ?? false}
                   onChange={e => setSettings(p => ({ ...p, clearSearchApiKey: e.target.checked, searchApiKey: '' }))}
+                />
+                保存时清空已存 Key
+              </label>
+            </div>
+          </div>
+        </section>
+
+        {/* 地图工具 */}
+        <section className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
+          <h3 className="text-sm font-bold text-gray-800 mb-1">🗺️ 地图工具（高德，AI 分析）</h3>
+          <p className="text-xs text-gray-400 mb-4">
+            为「AI 分析」提供地图能力：小区定位、周边配套（地铁/学校/医院/商业）、通勤路线距离与耗时。
+            需在高德开放平台（lbs.amap.com）免费注册并创建「Web 服务」类型 Key；未配置时地图工具不可用，AI 会自动说明。
+          </p>
+          <div className="grid grid-cols-1 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">高德 Web 服务 Key</label>
+              <input
+                type="password"
+                value={settings.amapKey}
+                onChange={e => setSettings(p => ({ ...p, amapKey: e.target.value, clearAmapKey: false }))}
+                placeholder={settings.amapKeyConfigured ? '已配置 Key（留空保持不变）' : '尚未配置（32 位字符）'}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <label className="mt-2 flex items-center gap-2 text-xs text-gray-600">
+                <input
+                  type="checkbox"
+                  checked={settings.clearAmapKey ?? false}
+                  onChange={e => setSettings(p => ({ ...p, clearAmapKey: e.target.checked, amapKey: '' }))}
                 />
                 保存时清空已存 Key
               </label>

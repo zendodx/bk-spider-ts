@@ -43,6 +43,8 @@ interface AppSettings {
   searchProvider: string;
   /** AI 分析联网搜索：搜索源 API Key（tavily/bocha 需要） */
   searchApiKey: string;
+  /** AI 分析地图工具：高德 Web 服务 Key（lbs.amap.com） */
+  amapKey: string;
 }
 
 const DEFAULT_CITY_HOST_MAP: Record<string, string> = {
@@ -81,6 +83,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   aiMaxAttempts: 20,
   searchProvider: 'none',
   searchApiKey: '',
+  amapKey: '',
 };
 
 function publicSettings(settings: AppSettings) {
@@ -92,6 +95,8 @@ function publicSettings(settings: AppSettings) {
     qwenApiKeyConfigured: Boolean(settings.qwenApiKey?.trim()),
     searchApiKey: '',
     searchApiKeyConfigured: Boolean(settings.searchApiKey?.trim()),
+    amapKey: '',
+    amapKeyConfigured: Boolean(settings.amapKey?.trim()),
   };
 }
 
@@ -149,6 +154,8 @@ export async function POST(request: NextRequest) {
     if (data.clearQwenApiKey === true || body.clearQwenApiKey === true) updates.qwenApiKey = '';
     if (typeof updates.searchApiKey !== 'string' || !updates.searchApiKey.trim()) delete updates.searchApiKey;
     if (data.clearSearchApiKey === true) updates.searchApiKey = '';
+    if (typeof updates.amapKey !== 'string' || !updates.amapKey.trim()) delete updates.amapKey;
+    if (data.clearAmapKey === true) updates.amapKey = '';
     const merged = { ...DEFAULT_SETTINGS, ...existing, ...updates };
     delete (merged as Record<string, unknown>).qwenApiKeyConfigured;
     delete (merged as Record<string, unknown>).clearQwenApiKey;

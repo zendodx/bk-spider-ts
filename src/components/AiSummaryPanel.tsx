@@ -258,6 +258,11 @@ const TOOL_LABELS: Record<string, string> = {
   get_expired_listings: '失效房源',
   get_notes: '手记价格',
   get_community_info: '小区信息',
+  web_search: '联网搜索',
+  fetch_webpage: '网页抓取',
+  map_geocode: '地图定位',
+  map_poi_around: '周边配套',
+  map_route: '路线规划',
 };
 
 function ToolCard({ tool }: { tool: ToolStep }) {

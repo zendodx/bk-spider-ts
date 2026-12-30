@@ -179,6 +179,57 @@ export const AI_TOOLS: ToolSchema[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'map_geocode',
+      description: '高德地图地理编码：将地址文本（如“济南市丁家嵘汇花园”）解析为经纬度与标准地址，用于定位小区或配合周边配套/路线工具使用',
+      parameters: {
+        type: 'object',
+        properties: {
+          address: { type: 'string', description: '地址文本（建议“城市+小区名/地名”）' },
+          city: { type: 'string', description: '城市名（可选，提高准确度）' },
+        },
+        required: ['address'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'map_poi_around',
+      description: '高德地图周边配套搜索：查询某位置周边的地铁站/学校/医院/商场/公园等 POI，返回距离（米）。location（经纬度 lng,lat）与 address 二选一，都填时优先 location',
+      parameters: {
+        type: 'object',
+        properties: {
+          keywords: { type: 'string', description: 'POI 关键词，如 地铁站 / 小学 / 医院 / 商场' },
+          location: { type: 'string', description: '中心点经纬度 lng,lat（可用 map_geocode 的结果）' },
+          address: { type: 'string', description: '地址文本（无 location 时自动地理编码）' },
+          city: { type: 'string', description: '城市名（address 定位时建议提供）' },
+          radius: { type: 'number', description: '搜索半径（米），默认 3000，最大 10000' },
+          limit: { type: 'number', description: '返回条数上限，默认 8，最大 15' },
+        },
+        required: ['keywords'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'map_route',
+      description: '高德地图路线规划：查询两地之间驾车/步行/公交的距离与耗时，用于通勤分析。from/to 支持经纬度（lng,lat）或地址文本（文本会自动地理编码）',
+      parameters: {
+        type: 'object',
+        properties: {
+          from: { type: 'string', description: '起点：经纬度 lng,lat 或地址文本' },
+          to: { type: 'string', description: '终点：经纬度 lng,lat 或地址文本' },
+          city: { type: 'string', description: '出发城市（公交模式必填，其他模式建议提供）' },
+          mode: { type: 'string', description: '出行方式：driving（驾车，默认）/ walking（步行）/ transit（公交）' },
+        },
+        required: ['from', 'to'],
+      },
+    },
+  },
 ];
 
 export type ToolName =
@@ -190,7 +241,10 @@ export type ToolName =
   | 'get_notes'
   | 'get_community_info'
   | 'web_search'
-  | 'fetch_webpage';
+  | 'fetch_webpage'
+  | 'map_geocode'
+  | 'map_poi_around'
+  | 'map_route';
 
 const UNIT_META = {
   unit_price: '元/平方米（已从库内 万/平 换算）',
@@ -811,6 +865,155 @@ async function toolFetchWebpage(args: Record<string, unknown>) {
   }
 }
 
+// ─── 高德地图工具（需在系统设置配置 Web 服务 Key：lbs.amap.com 申请） ──────────
+
+function resolveAmapKey(): string {
+  const saved = readSavedSettings() as Record<string, string>;
+  return (saved.amapKey || process.env.AMAP_KEY || '').trim();
+}
+
+const AMAP_LNGLAT_RE = /^\d{1,3}\.\d+,\d{1,3}\.\d+$/;
+
+async function amapRequest(path: string, params: Record<string, string>): Promise<Record<string, unknown>> {
+  const key = resolveAmapKey();
+  if (!key) {
+    return { error: '地图工具未启用：请到「系统设置 → 地图工具」填写高德 Web 服务 Key（lbs.amap.com 免费申请），本次请勿使用地图工具。' };
+  }
+  const qs = new URLSearchParams({ key, ...params });
+  const resp = await fetch(`https://restapi.amap.com/v3/${path}?${qs}`, {
+    headers: { 'User-Agent': 'bk_spider_ts' },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!resp.ok) throw new Error(`高德 HTTP ${resp.status}`);
+  const data = (await resp.json()) as Record<string, unknown>;
+  if (data.status !== '1') {
+    return { error: `高德接口返回失败: info=${data.info ?? ''} infocode=${data.infocode ?? ''}` };
+  }
+  return data;
+}
+
+interface GeoPoint {
+  location: string;
+  formatted_address: string;
+}
+
+async function geocodeAddress(address: string, city?: string): Promise<GeoPoint | { error: string }> {
+  const params: Record<string, string> = { address };
+  if (city) params.city = city;
+  const data = await amapRequest('geocode/geo', params);
+  if (data.error) return data as { error: string };
+  const geocodes = (data.geocodes ?? []) as { location?: string; formatted_address?: string; level?: string }[];
+  const g = geocodes[0];
+  if (!g?.location) return { error: `地址未能定位: ${address}` };
+  return { location: g.location, formatted_address: g.formatted_address ?? '' };
+}
+
+async function toolMapGeocode(args: Record<string, unknown>) {
+  const address = strArg(args, 'address', 200);
+  if (!address) throw new Error('缺少 address 参数');
+  const city = strArg(args, 'city', 50);
+  const r = await geocodeAddress(address, city);
+  if ('error' in r) return r;
+  return {
+    address,
+    location: r.location,
+    formatted_address: r.formatted_address,
+    coordinate_system: 'GCJ-02（高德坐标）',
+  };
+}
+
+async function toolMapPoiAround(args: Record<string, unknown>) {
+  const keywords = strArg(args, 'keywords', 100);
+  if (!keywords) throw new Error('缺少 keywords 参数');
+  let location = strArg(args, 'location', 50);
+  const address = strArg(args, 'address', 200);
+  const city = strArg(args, 'city', 50);
+  const radius = numArg(args, 'radius', 100, 10000) ?? 3000;
+  const limit = numArg(args, 'limit', 1, 15) ?? 8;
+
+  if (!location) {
+    if (!address) return { error: '需要提供 location（经纬度）或 address（地址文本）之一' };
+    const r = await geocodeAddress(address, city);
+    if ('error' in r) return r;
+    location = r.location;
+  }
+
+  const data = await amapRequest('place/around', {
+    location,
+    keywords,
+    radius: String(radius),
+    offset: String(limit),
+    page: '1',
+  });
+  if (data.error) return data;
+  const pois = (data.pois ?? []) as { name: string; address: unknown; distance?: string; type?: string; location?: string }[];
+  return {
+    keywords,
+    center: location,
+    radius_m: radius,
+    count: pois.length,
+    pois: pois.slice(0, limit).map(p => ({
+      name: p.name,
+      address: typeof p.address === 'string' ? p.address : (Array.isArray(p.address) ? p.address.join('') : ''),
+      distance_m: p.distance != null ? Number(p.distance) : null,
+      type: p.type,
+    })),
+  };
+}
+
+async function toolMapRoute(args: Record<string, unknown>) {
+  const from = strArg(args, 'from', 200);
+  const to = strArg(args, 'to', 200);
+  if (!from || !to) throw new Error('需要提供 from 与 to 参数');
+  const city = strArg(args, 'city', 50);
+  const modeRaw = (strArg(args, 'mode', 20) ?? 'driving').toLowerCase();
+  const mode = ['driving', 'walking', 'transit'].includes(modeRaw) ? modeRaw : 'driving';
+
+  const resolve = async (v: string): Promise<string | { error: string }> => {
+    if (AMAP_LNGLAT_RE.test(v)) return v;
+    const r = await geocodeAddress(v, city);
+    if ('error' in r) return r;
+    return r.location;
+  };
+
+  const origin = await resolve(from);
+  if (typeof origin !== 'string') return origin;
+  const destination = await resolve(to);
+  if (typeof destination !== 'string') return destination;
+
+  const path = mode === 'transit' ? 'direction/transit/integrated' : `direction/${mode}`;
+  const params: Record<string, string> = { origin, destination };
+  if (mode === 'transit') {
+    if (!city) return { error: '公交模式需要提供 city（出发城市）参数' };
+    params.city = city;
+  }
+  const data = await amapRequest(path, params);
+  if (data.error) return data;
+
+  const route = data.route as { paths?: { distance?: string; duration?: string }[]; transits?: { duration?: string; distance?: string }[] } | undefined;
+  if (mode === 'transit') {
+    const t = route?.transits?.[0];
+    if (!t) return { error: '未找到可用公交方案' };
+    return {
+      mode,
+      from,
+      to,
+      distance_km: t.distance != null ? Number((Number(t.distance) / 1000).toFixed(1)) : null,
+      duration_min: t.duration != null ? Math.round(Number(t.duration) / 60) : null,
+      note: '公交方案取耗时最短的一条',
+    };
+  }
+  const p = route?.paths?.[0];
+  if (!p) return { error: '未找到可用路线' };
+  return {
+    mode,
+    from,
+    to,
+    distance_km: p.distance != null ? Number((Number(p.distance) / 1000).toFixed(1)) : null,
+    duration_min: p.duration != null ? Math.round(Number(p.duration) / 60) : null,
+  };
+}
+
 const TOOL_EXECUTORS: Record<ToolName, (args: Record<string, unknown>) => Promise<unknown>> = {
   get_listing_dates: toolGetListingDates,
   get_community_stats: toolGetCommunityStats,
@@ -821,6 +1024,9 @@ const TOOL_EXECUTORS: Record<ToolName, (args: Record<string, unknown>) => Promis
   get_community_info: toolGetCommunityInfo,
   web_search: toolWebSearch,
   fetch_webpage: toolFetchWebpage,
+  map_geocode: toolMapGeocode,
+  map_poi_around: toolMapPoiAround,
+  map_route: toolMapRoute,
 };
 
 /** 工具结果字符串上限（防止 Observation 撑爆上下文） */
@@ -878,6 +1084,12 @@ export function summarizeToolResult(name: string, data: unknown): string {
       return d.error ? String(d.error) : `搜索到 ${d.count ?? 0} 条结果（${d.provider ?? ''}）`;
     case 'fetch_webpage':
       return d.error ? String(d.error) : `正文 ${String(d.content ?? '').length} 字${d.truncated ? '（已截断）' : ''}`;
+    case 'map_geocode':
+      return d.error ? String(d.error) : `定位: ${d.formatted_address ?? d.address}`;
+    case 'map_poi_around':
+      return d.error ? String(d.error) : `找到 ${d.count ?? 0} 个「${d.keywords ?? ''}」`;
+    case 'map_route':
+      return d.error ? String(d.error) : `${d.mode === 'walking' ? '步行' : d.mode === 'transit' ? '公交' : '驾车'} ${(d.distance_km ?? '?')} 公里 / ${d.duration_min ?? '?'} 分钟`;
     default:
       return '';
   }
