@@ -45,6 +45,8 @@ interface AppSettings {
   searchApiKey: string;
   /** AI 分析地图工具：高德 Web 服务 Key（lbs.amap.com） */
   amapKey: string;
+  /** MCP 服务器开关：是否允许外部 MCP 客户端只读访问本地数据 */
+  mcpEnabled: boolean;
 }
 
 const DEFAULT_CITY_HOST_MAP: Record<string, string> = {
@@ -84,6 +86,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   searchProvider: 'none',
   searchApiKey: '',
   amapKey: '',
+  mcpEnabled: true,
 };
 
 function publicSettings(settings: AppSettings) {

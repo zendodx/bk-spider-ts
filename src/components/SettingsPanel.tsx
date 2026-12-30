@@ -32,6 +32,7 @@ interface Settings {
   amapKey: string;
   amapKeyConfigured?: boolean;
   clearAmapKey?: boolean;
+  mcpEnabled: boolean;
 }
 
 interface MappingEntry {
@@ -63,6 +64,7 @@ export default function SettingsPanel() {
     searchProvider: 'none',
     searchApiKey: '',
     amapKey: '',
+    mcpEnabled: true,
   });
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [mappingEntries, setMappingEntries] = useState<MappingEntry[]>([]);
@@ -501,6 +503,42 @@ export default function SettingsPanel() {
                 保存时清空已存 Key
               </label>
             </div>
+          </div>
+        </section>
+
+        {/* MCP 数据开放 */}
+        <section className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h3 className="text-sm font-bold text-gray-800 mb-1">🔗 MCP 数据开放</h3>
+              <p className="text-xs text-gray-400 mb-2">
+                开启后，外部 MCP 客户端（Claude Desktop / Cursor 等）可通过
+                <code className="mx-1 px-1 py-0.5 rounded bg-gray-100 font-mono text-[11px]">mcp/server.mjs</code>
+                只读访问本地采集数据（小区行情/房源/价格历史/手记等 7 个查询工具）。
+              </p>
+              <p className="text-xs text-gray-400">
+                关闭后实时生效：客户端无需重启，工具调用会直接返回「已关闭」提示。接入配置示例见项目内
+                <code className="mx-1 px-1 py-0.5 rounded bg-gray-100 font-mono text-[11px]">mcp/server.mjs</code>
+                文件头注释。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSettings(p => ({ ...p, mcpEnabled: !p.mcpEnabled }))}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                settings.mcpEnabled ? 'bg-blue-500' : 'bg-gray-300'
+              }`}
+              title={settings.mcpEnabled ? '点击关闭 MCP 数据开放' : '点击开启 MCP 数据开放'}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                  settings.mcpEnabled ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+          <div className={`mt-3 px-3 py-2 rounded-lg text-xs ${settings.mcpEnabled ? 'bg-green-50 text-green-600' : 'bg-gray-100 text-gray-500'}`}>
+            当前状态：{settings.mcpEnabled ? '✅ 已开启（外部客户端可只读访问本地数据）' : '⏸️ 已关闭（外部客户端无法访问）'}
           </div>
         </section>
 

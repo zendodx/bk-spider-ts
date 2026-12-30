@@ -34,7 +34,18 @@ import { z } from 'zod';
 // ─── 日志（客户端不透传 stderr，崩溃原因落盘便于排查） ────────────────────────
 
 const DB_PATH = process.env.DB_PATH || path.join(os.homedir(), 'bk_spider_data', 'bk_spider.db');
+const SETTINGS_PATH = process.env.MCP_SETTINGS_PATH || path.join(os.homedir(), 'bk_spider_data', 'settings.json');
 const LOG_PATH = process.env.MCP_LOG_PATH || path.join(os.homedir(), 'bk_spider_data', 'mcp-server.log');
+
+/** MCP 开关：读取系统设置（每次工具调用实时校验，关闭后立即生效，无需重启客户端） */
+function isMcpEnabled() {
+  try {
+    const s = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf-8'));
+    return s.mcpEnabled !== false;
+  } catch {
+    return true; // 无配置文件/解析失败时默认开启
+  }
+}
 
 function log(msg) {
   const line = `[${new Date().toISOString()}] ${msg}\n`;
@@ -91,6 +102,19 @@ function cap(rows, limit) {
 
 function text(data) {
   return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+}
+
+/** 开关包装：MCP 已关闭时工具调用直接返回明确错误（保持连接，实时生效） */
+function guarded(handler) {
+  return async (args) => {
+    if (!isMcpEnabled()) {
+      log('工具调用被拒绝：MCP 已在系统设置中关闭');
+      return text({
+        error: 'MCP 数据开放已在「BK找房 → 系统设置 → MCP 数据开放」中关闭；如需使用请在设置中重新开启（实时生效）。',
+      });
+    }
+    return handler(args);
+  };
 }
 
 function toNum(v) {
@@ -361,7 +385,7 @@ server.tool(
   'bk_list_dates',
   '查询小区可用的数据采集日期列表（分析基准日期用返回的 latest）',
   { ...communitySchema, ...citySchema },
-  async ({ community, city }) => text(qListDates(community, city))
+  guarded(async ({ community, city }) => text(qListDates(community, city)))
 );
 
 server.tool(
@@ -372,7 +396,7 @@ server.tool(
     ...citySchema,
     limit: z.number().int().min(1).max(MAX_ROWS).optional().describe('返回条数上限，默认 20'),
   },
-  async ({ keyword, city, limit }) => text(qCommunityStats(keyword, city, limit))
+  guarded(async ({ keyword, city, limit }) => text(qCommunityStats(keyword, city, limit)))
 );
 
 server.tool(
@@ -390,7 +414,7 @@ server.tool(
     order: z.enum(['unit_price', 'total_price', 'area', 'created_at']).optional().describe('排序字段（默认最新采集）'),
     limit: z.number().int().min(1).max(MAX_ROWS).optional().describe('返回条数上限，默认 20'),
   },
-  async (args) => text(qListings(args))
+  guarded(async (args) => text(qListings(args)))
 );
 
 server.tool(
@@ -402,7 +426,7 @@ server.tool(
     ...citySchema,
     limit: z.number().int().min(1).max(200).optional().describe('返回数据点上限，默认 60'),
   },
-  async (args) => text(qPriceHistory(args))
+  guarded(async (args) => text(qPriceHistory(args)))
 );
 
 server.tool(
@@ -414,21 +438,21 @@ server.tool(
     date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('基准日期 YYYY-MM-DD（默认该小区最新采集日）'),
     limit: z.number().int().min(1).max(MAX_ROWS).optional().describe('返回条数上限，默认 20'),
   },
-  async (args) => text(qExpired(args))
+  guarded(async (args) => text(qExpired(args)))
 );
 
 server.tool(
   'bk_notes',
   '查询用户手记（实地了解的真实底价/成交价，可信度高于挂牌价）',
   { community: z.string().optional().describe('按小区过滤（留空返回全部）') },
-  async ({ community }) => text(qNotes(community))
+  guarded(async ({ community }) => text(qNotes(community)))
 );
 
 server.tool(
   'bk_community_info',
   '查询小区背景信息（所属板块、地址、建成年份、开发商、物业等，为用户手工维护）',
   { name: z.string().optional().describe('小区名关键词（留空返回全部）') },
-  async ({ name }) => text(qCommunityInfo(name))
+  guarded(async ({ name }) => text(qCommunityInfo(name)))
 );
 
 // ─── 启动 ────────────────────────────────────────────────────────────────────
@@ -437,7 +461,7 @@ async function main() {
   const opened = await openDatabase();
   db = opened.db;
   driver = opened.driver;
-  log(`数据库已打开（${driver}）: ${DB_PATH}`);
+  log(`数据库已打开（${driver}）| MCP 开关: ${isMcpEnabled() ? '开启' : '关闭'} | ${DB_PATH}`);
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
