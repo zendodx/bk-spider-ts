@@ -6,6 +6,7 @@
     "dev": "next dev -p 3799",
     "build": "next build",
     "start": "next start -p 3799",
+    "mcp": "node mcp/server.mjs",
     "rebuild:system": "npm rebuild better-sqlite3"
   },
   "engines": {
@@ -15,6 +16,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@react-pdf/renderer": "^4.4.0",
     "better-sqlite3": "^12.8.0",
     "exceljs": "^4.4.0",
