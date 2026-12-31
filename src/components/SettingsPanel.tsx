@@ -80,6 +80,15 @@ export default function SettingsPanel() {
     result: null,
   });
 
+  // 设置分组标签页
+  const TABS = [
+    { id: 'spider', label: '🕷️ 采集设置' },
+    { id: 'ai', label: '🤖 AI 能力' },
+    { id: 'open', label: '🔗 数据开放' },
+    { id: 'data', label: '🗄️ 数据存储' },
+  ] as const;
+  const [activeTab, setActiveTab] = useState<(typeof TABS)[number]['id']>('spider');
+
   // 城市-HOST 映射编辑状态
   const [newCityName, setNewCityName] = useState('');
   const [newCityHost, setNewCityHost] = useState('');
@@ -226,8 +235,44 @@ export default function SettingsPanel() {
 
   return (
     <div className="h-full overflow-y-auto bg-gray-50 p-6">
-      <div className="max-w-3xl mx-auto space-y-5">
+      <div className="max-w-3xl mx-auto">
+        {/* 顶部：标题 + 保存按钮（始终可见，保存作用于全部分组） */}
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-lg font-bold text-gray-800">⚙️ 系统设置</h2>
+          <button
+            onClick={saveSettings}
+            className={`px-5 py-2 text-sm font-semibold rounded-md transition-colors ${
+              saved
+                ? 'bg-green-500 text-white'
+                : 'bg-blue-500 text-white hover:bg-blue-600'
+            }`}
+          >
+            {saved ? '✓ 已保存' : '💾 保存设置'}
+          </button>
+        </div>
 
+        {/* 分组标签栏 */}
+        <div className="flex gap-1 mb-4 bg-white rounded-xl p-1 shadow-sm border border-gray-100">
+          {TABS.map(t => (
+            <button
+              key={t.id}
+              onClick={() => setActiveTab(t.id)}
+              className={`flex-1 px-3 py-2 text-sm rounded-lg transition-colors ${
+                activeTab === t.id
+                  ? 'bg-blue-500 text-white font-medium shadow-sm'
+                  : 'text-gray-600 hover:bg-gray-100'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="space-y-5">
+
+        {/* ── 数据存储：数据库配置 ── */}
+        {activeTab === 'data' && (
+        <>
         {/* 数据库配置 */}
         <section className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
           <h3 className="text-sm font-bold text-gray-800 mb-4">🗄️ 数据库配置（SQLite）</h3>
@@ -255,6 +300,12 @@ export default function SettingsPanel() {
             )}
           </div>
         </section>
+        </>
+        )}
+
+        {/* ── 采集设置：默认参数 + 城市 HOST + 小区 ID 映射 ── */}
+        {activeTab === 'spider' && (
+        <>
 
         {/* 默认参数设置 */}
         <section className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
@@ -347,6 +398,12 @@ export default function SettingsPanel() {
           </div>
           <p className="text-xs text-gray-400 mt-2">💡 提示：可直接编辑 HOST URL 输入框，修改完成后点击"保存设置"生效</p>
         </section>
+        </>
+        )}
+
+        {/* ── AI 能力：验证码识别 + 联网搜索 + 地图工具 ── */}
+        {activeTab === 'ai' && (
+        <>
 
         {/* AI 验证码识别 */}
         <section className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
@@ -505,6 +562,12 @@ export default function SettingsPanel() {
             </div>
           </div>
         </section>
+        </>
+        )}
+
+        {/* ── 数据开放：MCP ── */}
+        {activeTab === 'open' && (
+        <>
 
         {/* MCP 数据开放 */}
         <section className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
@@ -541,6 +604,12 @@ export default function SettingsPanel() {
             当前状态：{settings.mcpEnabled ? '✅ 已开启（外部客户端可只读访问本地数据）' : '⏸️ 已关闭（外部客户端无法访问）'}
           </div>
         </section>
+        </>
+        )}
+
+        {/* ── 采集设置（续）：小区 ID 映射 ── */}
+        {activeTab === 'spider' && (
+        <>
 
         {/* 小区映射管理 */}
         <section className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
@@ -598,19 +667,9 @@ export default function SettingsPanel() {
             </div>
           </div>
         </section>
+        </>
+        )}
 
-        {/* 保存按钮 */}
-        <div className="flex justify-end">
-          <button
-            onClick={saveSettings}
-            className={`px-6 py-2.5 text-sm font-semibold rounded-md transition-colors ${
-              saved
-                ? 'bg-green-500 text-white'
-                : 'bg-blue-500 text-white hover:bg-blue-600'
-            }`}
-          >
-            {saved ? '✓ 已保存' : '💾 保存设置'}
-          </button>
         </div>
       </div>
     </div>
