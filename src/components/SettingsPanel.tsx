@@ -25,6 +25,10 @@ interface Settings {
   qwenModel: string;
   qwenTextModel: string;
   qwenBaseUrl: string;
+  textApiKey: string;
+  textApiKeyConfigured?: boolean;
+  clearTextApiKey?: boolean;
+  textBaseUrl: string;
   searchProvider: string;
   searchApiKey: string;
   searchApiKeyConfigured?: boolean;
@@ -61,6 +65,8 @@ export default function SettingsPanel() {
     qwenModel: 'qwen-vl-max-latest',
     qwenTextModel: 'qwen-max',
     qwenBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    textApiKey: '',
+    textBaseUrl: '',
     searchProvider: 'none',
     searchApiKey: '',
     amapKey: '',
@@ -75,6 +81,11 @@ export default function SettingsPanel() {
     result: null,
   });
   const [qwenStatus, setQwenStatus] = useState<{ testing: boolean; ok: boolean | null; result: string | null }>({
+    testing: false,
+    ok: null,
+    result: null,
+  });
+  const [textStatus, setTextStatus] = useState<{ testing: boolean; ok: boolean | null; result: string | null }>({
     testing: false,
     ok: null,
     result: null,
@@ -178,6 +189,26 @@ export default function SettingsPanel() {
       setQwenStatus({ testing: false, ok: !!data.success, result: data.message });
     } catch (e) {
       setQwenStatus({ testing: false, ok: false, result: `请求失败: ${e}` });
+    }
+  };
+
+  /** 测试文本模型连通性（独立提供商；API Key/地址留空时服务端自动回退视觉配置） */
+  const testTextConnection = async () => {
+    setTextStatus({ testing: true, ok: null, result: null });
+    try {
+      const res = await fetch('/api/settings/test-qwen', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          apiKey: settings.textApiKey || undefined,
+          model: settings.qwenTextModel || undefined,
+          baseUrl: settings.textBaseUrl || undefined,
+        }),
+      });
+      const data = await res.json();
+      setTextStatus({ testing: false, ok: !!data.success, result: data.message });
+    } catch (e) {
+      setTextStatus({ testing: false, ok: false, result: `请求失败: ${e}` });
     }
   };
 
@@ -405,11 +436,11 @@ export default function SettingsPanel() {
         {activeTab === 'ai' && (
         <>
 
-        {/* AI 验证码识别 */}
+        {/* AI 验证码识别（视觉提供商） */}
         <section className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
-          <h3 className="text-sm font-bold text-gray-800 mb-1">🤖 AI 验证码识别</h3>
+          <h3 className="text-sm font-bold text-gray-800 mb-1">👁️ AI 验证码识别（视觉提供商）</h3>
           <p className="text-xs text-gray-400 mb-4">
-            配置通义千问视觉模型后，爬虫遇到极验验证码会先由 AI 自动尝试通过，失败则回退人工接管。
+            配置视觉模型后，爬虫遇到极验验证码会先由 AI 自动尝试通过，失败则回退人工接管。
             API Key 请在阿里云百炼平台获取。密钥不会读回，留空保存会保留已有密钥；清空需显式勾选。
           </p>
           <div className="grid grid-cols-2 gap-3">
@@ -445,21 +476,6 @@ export default function SettingsPanel() {
                 {QWEN_VL_MODEL_PRESETS.map(m => <option key={m} value={m} />)}
               </datalist>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">分析文本模型</label>
-              <input
-                type="text"
-                list="qwen-text-models"
-                value={settings.qwenTextModel}
-                onChange={e => setSettings(p => ({ ...p, qwenTextModel: e.target.value }))}
-                placeholder="qwen-max"
-                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-              <datalist id="qwen-text-models">
-                {QWEN_TEXT_MODEL_PRESETS.map(m => <option key={m} value={m} />)}
-              </datalist>
-              <p className="text-xs text-gray-400 mt-1">「AI 分析」对话与一键报告使用的模型，需支持工具调用</p>
-            </div>
             <InputField
               label="接口地址（OpenAI 兼容）" value={settings.qwenBaseUrl}
               onChange={v => setSettings(p => ({ ...p, qwenBaseUrl: v }))}
@@ -482,7 +498,76 @@ export default function SettingsPanel() {
               </span>
             )}
           </div>
-          <p className="text-xs text-gray-400 mt-2">💡 模型可输入预设值或任意 DashScope 支持的模型名，保存后下次遇到验证码即生效，无需重启</p>
+          <p className="text-xs text-gray-400 mt-2">💡 仅用于验证码识别；模型可输入预设值或任意 DashScope 支持的模型名，保存后即生效无需重启</p>
+        </section>
+
+        {/* AI 文本分析（独立提供商，可与视觉使用不同服务商） */}
+        <section className="bg-white rounded-xl p-5 shadow-sm border border-gray-100">
+          <h3 className="text-sm font-bold text-gray-800 mb-1">📝 AI 文本分析（独立提供商）</h3>
+          <p className="text-xs text-gray-400 mb-4">
+            「AI 分析」对话与一键购房报告使用的模型，需支持工具调用（tool-calling）。
+            可使用与验证码识别不同的服务商：API Key 与接口地址留空时自动回退上方的视觉提供商配置。
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="col-span-2">
+              <label className="block text-xs font-medium text-gray-600 mb-1">文本 API Key（可不同服务商）</label>
+              <input
+                type="password"
+                value={settings.textApiKey}
+                onChange={e => setSettings(p => ({ ...p, textApiKey: e.target.value, clearTextApiKey: false }))}
+                placeholder={settings.textApiKeyConfigured ? '已配置密钥（留空保持不变）' : '尚未配置（留空则使用上方视觉提供商的密钥）'}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <label className="mt-2 flex items-center gap-2 text-xs text-gray-600">
+                <input
+                  type="checkbox"
+                  checked={settings.clearTextApiKey ?? false}
+                  onChange={e => setSettings(p => ({ ...p, clearTextApiKey: e.target.checked, textApiKey: '' }))}
+                />
+                保存时清空已存 API Key
+              </label>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">分析文本模型</label>
+              <input
+                type="text"
+                list="qwen-text-models"
+                value={settings.qwenTextModel}
+                onChange={e => setSettings(p => ({ ...p, qwenTextModel: e.target.value }))}
+                placeholder="qwen-max"
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <datalist id="qwen-text-models">
+                {QWEN_TEXT_MODEL_PRESETS.map(m => <option key={m} value={m} />)}
+              </datalist>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">文本接口地址（留空回退视觉配置）</label>
+              <input
+                type="text"
+                value={settings.textBaseUrl}
+                onChange={e => setSettings(p => ({ ...p, textBaseUrl: e.target.value }))}
+                placeholder={settings.qwenBaseUrl || 'https://dashscope.aliyuncs.com/compatible-mode/v1'}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+          </div>
+          <div className="flex items-center gap-3 mt-3">
+            <button
+              onClick={testTextConnection}
+              disabled={textStatus.testing}
+              className="px-4 py-2 text-sm bg-gray-700 text-white rounded-md hover:bg-gray-800 disabled:opacity-50 transition-colors"
+            >
+              {textStatus.testing ? '测试中...' : '🔌 测试连通性'}
+            </button>
+            {textStatus.result && (
+              <span className={`text-sm ${
+                textStatus.ok ? 'text-green-600' : 'text-red-600'
+              }`}>
+                {textStatus.result}
+              </span>
+            )}
+          </div>
         </section>
 
         {/* 联网搜索 */}

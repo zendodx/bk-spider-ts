@@ -33,6 +33,10 @@ interface AppSettings {
   qwenModel: string;
   /** AI 分析 Agent：文本模型名称（需支持 tool-calling） */
   qwenTextModel: string;
+  /** AI 分析：独立文本提供商 API Key（留空回退视觉配置） */
+  textApiKey: string;
+  /** AI 分析：独立文本提供商接口地址（留空回退视觉配置） */
+  textBaseUrl: string;
   /** AI 验证码求解：OpenAI 兼容接口地址 */
   qwenBaseUrl: string;
   /** AI 验证码求解：是否开启 AI 自动识别（默认关闭，开启后仍需配置 API Key） */
@@ -81,6 +85,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   qwenModel: 'qwen-vl-max-latest',
   qwenTextModel: 'qwen-max',
   qwenBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+  textApiKey: '',
+  textBaseUrl: '',
   aiCaptchaEnabled: true,
   aiMaxAttempts: 20,
   searchProvider: 'none',
@@ -96,6 +102,8 @@ function publicSettings(settings: AppSettings) {
     ...data,
     qwenApiKey: '',
     qwenApiKeyConfigured: Boolean(settings.qwenApiKey?.trim()),
+    textApiKey: '',
+    textApiKeyConfigured: Boolean(settings.textApiKey?.trim()),
     searchApiKey: '',
     searchApiKeyConfigured: Boolean(settings.searchApiKey?.trim()),
     amapKey: '',
@@ -155,6 +163,8 @@ export async function POST(request: NextRequest) {
     // A blank input is the masked/unchanged value; clearing requires an explicit flag.
     if (typeof updates.qwenApiKey !== 'string' || !updates.qwenApiKey.trim()) delete updates.qwenApiKey;
     if (data.clearQwenApiKey === true || body.clearQwenApiKey === true) updates.qwenApiKey = '';
+    if (typeof updates.textApiKey !== 'string' || !updates.textApiKey.trim()) delete updates.textApiKey;
+    if (data.clearTextApiKey === true) updates.textApiKey = '';
     if (typeof updates.searchApiKey !== 'string' || !updates.searchApiKey.trim()) delete updates.searchApiKey;
     if (data.clearSearchApiKey === true) updates.searchApiKey = '';
     if (typeof updates.amapKey !== 'string' || !updates.amapKey.trim()) delete updates.amapKey;

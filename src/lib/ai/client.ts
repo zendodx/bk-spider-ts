@@ -1,16 +1,21 @@
 /**
  * 通用 AI 客户端（OpenAI 兼容接口）
  *
- * 统一管理系统设置中配置的 AI 服务（默认阿里云百炼 DashScope），
- * 供验证码识别、数据分析等各类 AI 功能复用。
+ * 统一管理系统中配置的 AI 服务，供验证码识别（视觉）与数据分析（文本）复用。
+ * 视觉与文本使用两套独立提供商配置，可分别使用不同的服务商：
+ *
+ * 视觉（验证码识别）：
+ *   qwenApiKey  / QWEN_API_KEY / DASHSCOPE_API_KEY  # API Key
+ *   qwenModel   / QWEN_VL_MODEL                     # 模型（默认 qwen-vl-max-latest）
+ *   qwenBaseUrl / QWEN_BASE_URL                     # 接口地址
+ *
+ * 文本（AI 分析）：
+ *   textApiKey  / TEXT_API_KEY                      # API Key（留空回退视觉配置）
+ *   qwenTextModel / QWEN_TEXT_MODEL                 # 模型（默认 qwen-max）
+ *   textBaseUrl / TEXT_BASE_URL                     # 接口地址（留空回退视觉配置）
  *
  * 配置优先级：调用方 overrides > settings.json（系统设置页）> 环境变量 > 默认值。
  * 每次调用都会重新读取 settings.json，在系统设置页修改配置后无需重启即生效。
- *
- * 配置项（系统设置页字段 / 环境变量）：
- *   qwenApiKey  / QWEN_API_KEY / DASHSCOPE_API_KEY  # API Key
- *   qwenModel   / QWEN_VL_MODEL                     # 模型（默认 qwen-vl-max-latest）
- *   qwenBaseUrl / QWEN_BASE_URL                     # 接口地址（默认 DashScope 兼容模式）
  */
 
 import fs from 'fs';
@@ -32,16 +37,12 @@ export interface AiConfigOverrides {
   apiKey?: string;
   baseURL?: string;
   model?: string;
-  /** 文本模型覆盖（Agent/分析用） */
-  textModel?: string;
 }
 
 export interface AiConfig {
   apiKey: string | null;
   baseURL: string;
   model: string;
-  /** 文本模型（AI 分析 Agent 用，与视觉模型分离） */
-  textModel: string;
 }
 
 /** 读取 settings.json（不存在/损坏时返回空对象） */
@@ -64,7 +65,7 @@ function pick(...candidates: (string | undefined)[]): string | null {
 }
 
 /**
- * 解析 AI 配置，优先级：overrides > settings.json > 环境变量 > 默认值。
+ * 解析视觉（验证码识别）配置，优先级：overrides > settings.json > 环境变量 > 默认值。
  * 每次调用重新读取 settings.json，改设置后无需重启。
  */
 export function resolveAiConfig(overrides: AiConfigOverrides = {}): AiConfig {
@@ -79,14 +80,44 @@ export function resolveAiConfig(overrides: AiConfigOverrides = {}): AiConfig {
     baseURL:
       pick(overrides.baseURL, saved.qwenBaseUrl, process.env.QWEN_BASE_URL) ?? DEFAULT_AI_BASE_URL,
     model: pick(overrides.model, saved.qwenModel, process.env.QWEN_VL_MODEL) ?? DEFAULT_AI_MODEL,
-    textModel:
-      pick(overrides.textModel, saved.qwenTextModel, process.env.QWEN_TEXT_MODEL) ?? DEFAULT_AI_TEXT_MODEL,
   };
 }
 
-/** 是否已配置 API Key（不代表功能开关，仅表示凭证可用） */
+/**
+ * 解析文本分析（AI 分析 Agent）配置，与视觉提供商独立。
+ * textApiKey / textBaseUrl 留空时自动回退视觉（qwen*）配置，兼容单一提供商场景。
+ */
+export function resolveTextConfig(overrides: AiConfigOverrides = {}): AiConfig {
+  const saved = readSavedSettings() as Record<string, string>;
+  return {
+    apiKey: pick(
+      overrides.apiKey,
+      saved.textApiKey,
+      process.env.TEXT_API_KEY,
+      saved.qwenApiKey,
+      process.env.QWEN_API_KEY,
+      process.env.DASHSCOPE_API_KEY
+    ),
+    baseURL:
+      pick(
+        overrides.baseURL,
+        saved.textBaseUrl,
+        process.env.TEXT_BASE_URL,
+        saved.qwenBaseUrl,
+        process.env.QWEN_BASE_URL
+      ) ?? DEFAULT_AI_BASE_URL,
+    model: pick(overrides.model, saved.qwenTextModel, process.env.QWEN_TEXT_MODEL) ?? DEFAULT_AI_TEXT_MODEL,
+  };
+}
+
+/** 是否已配置视觉模型 API Key（验证码识别可用性） */
 export function hasAiApiKey(overrides: AiConfigOverrides = {}): boolean {
   return !!resolveAiConfig(overrides).apiKey;
+}
+
+/** 是否已配置文本分析 API Key（含回退到视觉配置的情况） */
+export function hasTextApiKey(overrides: AiConfigOverrides = {}): boolean {
+  return !!resolveTextConfig(overrides).apiKey;
 }
 
 export type AiContent =
@@ -267,13 +298,12 @@ export interface StreamAiChatOptions {
 /**
  * 多轮流式对话：调用 OpenAI 兼容 chat/completions（stream: true），
  * 逐块 yield 内容/工具调用增量，最终返回聚合后的 assistant 消息。
- * 使用 resolveAiConfig 的 textModel（文本模型），与验证码视觉模型互不影响。
+ * 使用 resolveTextConfig 的独立文本提供商配置，与验证码视觉模型互不影响。
  */
 export async function* streamAiChat(
   options: StreamAiChatOptions
 ): AsyncGenerator<ChatStreamChunk, ChatAssistantResult, void> {
-  const { apiKey, baseURL } = resolveAiConfig();
-  const { textModel } = resolveAiConfig();
+  const { apiKey, baseURL, model: textModel } = resolveTextConfig();
   if (!apiKey) {
     throw new Error('未配置 AI API Key（请在系统设置页填写，或设置 QWEN_API_KEY 环境变量）');
   }

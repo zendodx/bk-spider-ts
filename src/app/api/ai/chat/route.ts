@@ -19,7 +19,7 @@
 import { NextRequest } from 'next/server';
 import { getDb, initDatabase } from '@/lib/db/database';
 import { getDBPath } from '@/lib/settings';
-import { hasAiApiKey } from '@/lib/ai/client';
+import { hasTextApiKey } from '@/lib/ai/client';
 import { runAgent, type AgentEvent, type AgentRunResult } from '@/lib/ai/agent';
 
 export const dynamic = 'force-dynamic';
@@ -104,7 +104,7 @@ export async function POST(request: NextRequest) {
     if (message.length > 2000) {
       return Response.json({ success: false, error: '消息过长（上限 2000 字）' }, { status: 400 });
     }
-    if (!hasAiApiKey()) {
+    if (!hasTextApiKey()) {
       return Response.json(
         { success: false, error: '未配置 AI API Key，请先到「系统设置」填写后再使用' },
         { status: 400 }
